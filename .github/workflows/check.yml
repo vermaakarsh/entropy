@@ -9,70 +9,56 @@ permissions:
   contents: read
 
 jobs:
-  unit:
+  # The gate runs on our own changes in the mode the README recommends to others:
+  # judged by the target branch's rules, with the whole branch scanned.
+  gate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "20"
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.22"
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Unit and integration tests
-        run: npm test
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+      - name: Tests, secrets, suppressions, dropped tests, unproven fixes
+        env:
+          TARGET: ${{ github.base_ref || 'main' }}
+        run: node scripts/gate.mjs run --base "origin/$TARGET"
 
   skills:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "20"
-      - name: Skill packaging and contracts
+      - name: Packaging, contracts, canon and surface limits
         run: node scripts/check-skills.mjs
-
-  negative:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-      - name: Negative-control suite
+      - name: Each planted fault is caught for its own reason
         run: node scripts/check-skills.mjs --negative evals/bad-skills
-
-  fixtures:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.22"
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Layer 0 fixture suite
-        run: node --test test/gate.test.mjs
 
   gate-summary:
     name: gate-summary
-    needs: [unit, skills, negative, fixtures]
+    needs: [gate, skills]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Require every gate job to succeed
+      - name: Require every job to succeed
+        env:
+          RESULTS: ${{ needs.gate.result }} ${{ needs.skills.result }}
         run: |
-          set -euo pipefail
-          results=(
-            "${{ needs.unit.result }}"
-            "${{ needs.skills.result }}"
-            "${{ needs.negative.result }}"
-            "${{ needs.fixtures.result }}"
-          )
-          for result in "${results[@]}"; do
+          for result in $RESULTS; do
             if [ "$result" != "success" ]; then
               echo "gate-summary: a required job reported '$result'"
               exit 1
