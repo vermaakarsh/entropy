@@ -66,6 +66,19 @@ describe("gate helpers", () => {
     const a = fingerprintFinding({ check: "tsc", path: "a.ts", code: "E1", message: "error on line 12" });
     const b = fingerprintFinding({ check: "tsc", path: "a.ts", code: "E1", message: "error on line 99" });
     assert.equal(a, b);
+    const c = fingerprintFinding({
+      check: "node-test",
+      path: "",
+      code: "exit-1",
+      message: "location: '/tmp/fx-red-node-aaa/add.test.mjs:4:1'",
+    });
+    const d = fingerprintFinding({
+      check: "node-test",
+      path: "",
+      code: "exit-1",
+      message: "location: '/tmp/fx-red-node-bbb/add.test.mjs:4:1'",
+    });
+    assert.equal(c, d);
   });
 });
 

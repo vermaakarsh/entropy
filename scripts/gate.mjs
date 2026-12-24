@@ -635,6 +635,7 @@ export function fingerprintFinding(finding) {
     finding.path || "",
     finding.code || "",
     String(finding.message || "")
+      .replace(/(?:\/|[A-Za-z]:\\)[^\s'"]+/g, "<path>")
       .replace(/\d+/g, "#")
       .replace(/\s+/g, " ")
       .trim(),
