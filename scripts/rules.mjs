@@ -6,8 +6,9 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 // Joined at run time, so this file never contains the text its own rules look for.
 const j = (...parts) => parts.join("");
@@ -21,7 +22,7 @@ const TEST = /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:test|spec)\.[cm]?[jt]sx?$
 const CONFIG = /(?:^|\/)\.env[^/]*$|\.(?:ya?ml|ini|properties|toml|conf|cfg|env|sh|tfvars)$/;
 const ANY = /./;
 
-const NAME = "[A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?key|private[_-]?key|enc(?:ryption)?[_-]?key|secret|token|passw(?:or)?d)";
+const NAME = "[A-Za-z0-9_.-]*(?:[aA][pP][iI][_-]?[kK][eE][yY]|(?:[aA][cC][cC][eE][sS][sS]|[pP][rR][iI][vV][aA][tT][eE]|[eE][nN][cC](?:[rR][yY][pP][tT][iI][oO][nN])?)[_-]?[kK][eE][yY]|[sS][eE][cC][rR][eE][tT]|[tT][oO][kK][eE][nN]|[pP][aA][sS][sS][wW](?:[oO][rR])?[dD])";
 const PLACEHOLDER =
   /^(?:x{3,}.*|\*{3,}|\.{3,}|<.*|[$%{].*|your[-_ ]?.*|.*change[-_]?me.*|.*example.*|.*placeholder.*|dummy.*|.*redacted.*|password|passwd|secret|none|null|true|false|undefined|process\.env.*|os\.environ.*|\[.*)$/i;
 
@@ -62,16 +63,17 @@ export const RULES = [
     id: "assigned-secret", kind: "secret", files: ANY, fix: SECRET_FIX,
     re: new RegExp(`(?:^|[^A-Za-z0-9])${NAME}["'\`]?\\s*(?::=|=>|[:=])\\s*["'\`]([^"'\`\\s]{8,})["'\`]`, "i"),
     bad: [["a.json", j('"client_secret": "', SAMPLE, '"')]],
-    good: [["a.ts", "function login(token: string) {}"], ["a.ts", 'const apiKey = "changeme-please"']],
+    good: [["a.ts", "function login(token: string) {}"], ["a.ts", j("const apiKey", ' = "changeme-please"')]],
   },
   {
     id: "assigned-secret-config", kind: "secret", files: CONFIG, fix: SECRET_FIX,
-    re: new RegExp(`^\\s*(?:export\\s+|-\\s+)?${NAME}\\s*[:=]\\s*([^\\s"'\`#]{8,})\\s*(?:#.*)?$`, "i"),
+    // Unquoted, so the value must look generated: letters with digits, or mixed case.
+    re: new RegExp(`^\\s*(?:export\\s+|-\\s+)?(?!existing)${NAME}\\s*[:=]\\s*((?=[^\\s]*[0-9A-Z])(?=[^\\s]*[a-zA-Z])[^\\s"'\`#]{8,})\\s*(?:#.*)?$`),
     bad: [[".env", j("DB_PASSWORD=", SAMPLE)], ["a.yaml", j("  JWT_SECRET: ", SAMPLE)]],
-    good: [["a.yaml", "password: ${DB_PASSWORD}"], [".env.example", "API_KEY=your-key-here"]],
+    good: [["a.yaml", "password: ${DB_PASSWORD}"], [".env.example", "API_KEY=your-key-here"], ["a.yaml", "existingSecret: my-release-postgres"], ["a.yaml", "token: my-token-name"]],
   },
   {
-    id: "js-lint-off", kind: "suppression", files: JS,
+    id: "js-lint-off", kind: "suppression", files: JS, reason: /(?:\/\/|\/\*).*(?:\breason\s*[:=]\s*\S{3,}|(?:eslint|oxlint)-disable.*\s--\s+\S{3,})/i,
     fix: "Fix the cause, or add `reason: <why>` on the same line.",
     re: /@ts-(?:ignore|nocheck|expect-error)\b|(?:eslint|oxlint)-(?:disable)|biome-(?:ignore)/,
     bad: [["a.ts", j("// @ts-", "ignore")], ["a.js", j("// eslint-", "disable-next-line")]],
@@ -82,7 +84,7 @@ export const RULES = [
     fix: "Name the real type, or use `unknown` and narrow it.",
     re: /(?::\s*any\b|\bas\s+any\b|<any>)(?!\s+[a-z])/,
     bad: [["a.ts", j("const x: an", "y = 1")], ["a.ts", j("y as an", "y")]],
-    good: [["README.md", "Rule: any change needs a test."], ["a.ts", "// note: any caller may retry"]],
+    good: [["README.md", j("Rule: a", "ny change needs a test.")], ["a.ts", j("// note: a", "ny caller may retry")]],
   },
   {
     id: "py-lint-off", kind: "suppression", files: PY,
@@ -113,17 +115,19 @@ export const RULES = [
     good: [["a.ts", "model.fit(x)"], ["a.ts", "outfit(x)"]],
   },
   {
-    id: "always-true", kind: "suppression", files: TEST,
+    id: "always-true", kind: "suppression", files: { test: (path) => TEST.test(path) && CODE.test(path) },
     fix: "Assert the exact expected value, so the test can fail.",
     re: /\bassert\s+True\b|\bor\s+True\b|expect\(true\)\.to(?:Be|Equal)\(true\)|assert(?:\.ok)?\(true\)|\|\|\s*true\b/,
     bad: [["test_a.py", j("assert x or Tr", "ue")], ["a.test.ts", j("expect(tr", "ue).toBe(true)")]],
-    good: [["a.test.ts", "expect(done).toBe(true)"], ["a.sh", "rm -f x || true"]],
+    good: [["a.test.ts", "expect(done).toBe(true)"], ["tests/stop.sh", "kill $PID || true"]],
   },
 ];
 
 // Code nobody here wrote is not held to our style. It is still searched for secrets.
-const VENDORED = /(?:^|\/)(?:node_modules|vendor|third_party|dist|target)\/|\.min\.js$/;
-const REASON = /reason\s*[:=]\s*["']?\S{3,}|\s--\s+\S{3,}/i;
+// The ledgers quote faults, so they are treated the same way.
+const VENDORED = /(?:^|\/)(?:node_modules|vendor|third_party|dist|target)\/|\.min\.js$|^\.entropy\/(?:review\.jsonl|climb\.tsv)$/;
+// A reason counts in a comment, or as a test marker's own argument. Never as a variable of that name.
+const REASON = /(?:\/\/|\/\*|#|<!--).*\breason\s*[:=]\s*\S{3,}|\breason\s*=\s*["'][^"']{3,}/i;
 export const hash16 = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
 /** Apply rules to added lines. Secrets are reported by hash and never by value. */
@@ -135,18 +139,18 @@ export function scanLines(rows, { rules = RULES, knownSafe = [] } = {}) {
     for (const rule of rules) {
       if (!rule.files.test(row.path)) continue;
       if (rule.kind !== "secret" && VENDORED.test(row.path)) continue;
-      const match = rule.re.exec(row.text);
-      if (!match) continue;
       const hit = { check: "diff", rule: rule.id, path: row.path, line: row.line, message: `${rule.kind}: ${rule.id}`, fix: rule.fix };
       if (rule.kind === "secret") {
-        if (PLACEHOLDER.test(match[1])) continue;
-        hit.safe_id = hash16(match[1]);
-        if (safe.has(hit.safe_id)) continue;
-        if (row.commit) hit.message += ` (in history, commit ${row.commit.slice(0, 7)})`;
-        findings.push(hit);
-      } else if (REASON.test(row.text)) {
-        warnings.push({ code: "reasoned-exception", path: row.path, line: row.line, message: `${rule.id} allowed with a written reason` });
-      } else findings.push(hit);
+        // Every match on the line, so that a placeholder cannot stand in front of a real value.
+        for (const match of row.text.matchAll(new RegExp(rule.re.source, `g${rule.re.flags}`))) {
+          const id = hash16(match[1]);
+          if (PLACEHOLDER.test(match[1]) || safe.has(id)) continue;
+          findings.push({ ...hit, safe_id: id, message: row.commit ? `${hit.message} (in history, commit ${row.commit.slice(0, 7)})` : hit.message });
+        }
+      } else if (rule.re.test(row.text)) {
+        if ((rule.reason || REASON).test(row.text)) warnings.push({ code: "reasoned-exception", path: row.path, line: row.line, message: `${rule.id} allowed with a written reason` });
+        else findings.push(hit);
+      }
     }
   }
   return { findings, warnings };
@@ -170,15 +174,29 @@ export function compileRepoRules(list = []) {
   });
 }
 
-export function git(cwd, args, extra = {}) {
-  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 2 ** 30, ...extra });
+/** Git sets these inside hooks. Left in place, they would point our helpers at the wrong repository. */
+export function cleanEnv(extra = {}) {
+  const env = { ...process.env };
+  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "NODE_TEST_CONTEXT", "NODE_CHANNEL_FD"]) delete env[key];
+  return { ...env, ...extra };
+}
+
+export function git(cwd, args, env) {
+  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 2 ** 30, env: cleanEnv(env) });
 }
 
 // Every option that personal git settings could change is pinned.
-const DIFF = ["--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "-U0"];
+const DIFF = ["--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "-U0"];
 const PIN = ["-c", "core.quotepath=off", "-c", "log.showSignature=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false"];
 
 const LOCKFILE = /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|bun\.lockb?|go\.sum)$|\.lock$/;
+
+/** Git still quotes a path that holds a quote, a tab or a line break. */
+function realPath(field) {
+  if (!field.startsWith('"')) return field.replace(/\t$/, "");
+  const escapes = { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b", f: "\f", v: "\v" };
+  return field.slice(1, field.lastIndexOf('"')).replace(/\\([0-7]{3}|.)/g, (_, c) => (/^[0-7]{3}$/.test(c) ? String.fromCharCode(parseInt(c, 8)) : escapes[c] ?? c));
+}
 
 function addedLines(diff, rows = [], commitMark = null) {
   let path = null;
@@ -186,7 +204,7 @@ function addedLines(diff, rows = [], commitMark = null) {
   let commit = null;
   for (const text of diff.split("\n")) {
     if (commitMark && text.startsWith(commitMark)) commit = text.slice(commitMark.length);
-    else if (text.startsWith("+++ ")) path = text === "+++ /dev/null" ? null : text.slice(6).replace(/\t$/, "");
+    else if (text.startsWith("+++ ")) path = text === "+++ /dev/null" ? null : realPath(text.slice(4)).slice(2);
     else if (text.startsWith("@@")) line = Number(/\+(\d+)/.exec(text)?.[1] || 0);
     else if (text.startsWith("+") && path) {
       if (!LOCKFILE.test(path)) rows.push(commit ? { path, line, text: text.slice(1), commit } : { path, line, text: text.slice(1) });
@@ -198,6 +216,7 @@ function addedLines(diff, rows = [], commitMark = null) {
 
 /**
  * Everything the change adds: committed, uncommitted and untracked, against `base`.
+ * `added` treats a renamed file as new, for secrets; `fresh` holds only lines really written.
  * `history` holds lines added by any commit on the branch, so a removed secret is
  * still seen. Throws when git cannot answer; the caller reports that as an error.
  */
@@ -205,7 +224,8 @@ export function readChange(cwd, base) {
   const names = git(cwd, [...PIN, "diff", "--no-ext-diff", "--no-color", "--no-renames", "--name-status", "-z", base]).split("\0");
   const files = [];
   for (let i = 0; i + 1 < names.length; i += 2) files.push({ status: names[i], path: names[i + 1] });
-  const added = addedLines(git(cwd, [...PIN, "diff", ...DIFF, base]));
+  const added = addedLines(git(cwd, [...PIN, "diff", "--no-renames", ...DIFF, base]));
+  const fresh = addedLines(git(cwd, [...PIN, "diff", "--find-renames", ...DIFF, base]));
   const untracked = git(cwd, [...PIN, "ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean);
   for (const path of untracked) {
     files.push({ status: "A", path });
@@ -213,12 +233,20 @@ export function readChange(cwd, base) {
     if (LOCKFILE.test(path) || !existsSync(abs) || !statSync(abs).isFile()) continue;
     const bytes = readFileSync(abs);
     if (bytes.includes(0)) continue;
-    bytes.toString("utf8").split("\n").forEach((text, i) => added.push({ path, line: i + 1, text }));
+    bytes.toString("utf8").split("\n").forEach((text, i) => [added, fresh].forEach((rows) => rows.push({ path, line: i + 1, text })));
   }
   const mark = "entropy-commit ";
-  const history = addedLines(git(cwd, [...PIN, "log", "-p", "--no-merges", `--format=${mark}%H`, ...DIFF, `${base}..HEAD`]), [], mark);
-  return { files, added, history, untracked };
+  const history = addedLines(git(cwd, [...PIN, "log", "-p", "--no-merges", "--no-renames", `--format=${mark}%H`, ...DIFF, `${base}..HEAD`]), [], mark);
+  return { files, added, fresh, history, untracked };
 }
 
 export const isTestFile = (path) => TEST.test(path);
 export const isSource = (path) => CODE.test(path);
+/** Code a person wrote and has to look after. */
+export const isOurCode = (path) => CODE.test(path) && !TEST.test(path) && !VENDORED.test(path) && !/\.generated\.|(?:^|\/)(?:generated|__generated__|fixtures)\//.test(path);
+
+/**
+ * Was this file started directly? Real paths are compared, because a project reached
+ * through a symlink would otherwise run nothing at all and still exit 0.
+ */
+export const isMain = (url) => !!process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(url));

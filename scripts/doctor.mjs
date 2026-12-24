@@ -6,7 +6,7 @@
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { isMain } from "./rules.mjs";
 import { jaccard } from "./check-skills.mjs";
 
 /** Other packs write ordinary YAML, so read only the few keys needed, and leniently. */
@@ -186,5 +186,4 @@ export function main(argv = process.argv.slice(2)) {
   return blind ? 2 : 0;
 }
 
-const isDirect = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isDirect) process.exit(main());
+if (isMain(import.meta.url)) process.exit(main());

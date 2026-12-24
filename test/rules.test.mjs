@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { RULES, compileRepoRules, scanLines } from "../scripts/rules.mjs";
+import { RULES, compileRepoRules, readChange, scanLines } from "../scripts/rules.mjs";
+import { git, initGit, tmpDir, write } from "./helpers.mjs";
 
 const hits = (path, text, rules = RULES) => scanLines([{ path, line: 1, text }], { rules }).findings.map((f) => f.rule);
 const j = (...parts) => parts.join("");
@@ -25,7 +26,7 @@ describe("secrets", () => {
       [".env", `DB_PASSWORD=${value}`],
       ["deploy/app.yaml", `  JWT_SECRET: ${value}`],
       ["config.json", `  "client_secret": "${value}",`],
-      ["src/a.ts", `const apiKey = "${value}";`],
+      ["src/a.ts", j("const apiKey", ` = "${value}";`)],
       ["src/a.py", `API_TOKEN = '${value}'`],
       ["src/a.go", "secret := `" + value + "`"],
       ["src/db.ts", `connect("postgres://app:${value}@db.internal/x")`],
@@ -48,12 +49,31 @@ describe("secrets", () => {
   });
 
   it("accepts one exact known-safe value by its hash, never by a comment", () => {
-    const row = [{ path: "a.ts", line: 3, text: `const apiKey = "${value}"; // reason: test key` }];
+    const row = [{ path: "a.ts", line: 3, text: j("const apiKey", ` = "${value}"; // reason: test key`) }];
     const [finding] = scanLines(row, { rules: RULES }).findings;
     assert.equal(finding.line, 3);
     assert.match(finding.safe_id, /^[0-9a-f]{16}$/);
     assert.doesNotMatch(JSON.stringify(finding), new RegExp(value));
     assert.deepEqual(scanLines(row, { rules: RULES, knownSafe: [finding.safe_id] }).findings, []);
+  });
+});
+
+describe("nothing on a line hides behind something else", () => {
+  const value = j("q9Zt7", "Lm2Xr4", "Tk1Vb6");
+  it("judges every match, and takes a reason only from a comment", () => {
+    assert.ok(hits("a.ts", j("{ password", ": 'changeme', token", `: '${value}' }`)).includes("assigned-secret"));
+    assert.deepEqual(hits("a.ts", j("p.catch((reason: an", "y) => log(reason))")), ["ts-any"]);
+    assert.deepEqual(hits("a.ts", j("function f(x: an", "y, reason: string) {}")), ["ts-any"]);
+  });
+
+  it("reads the real name of a file that git quotes", () => {
+    const dir = tmpDir("quoted-");
+    initGit(dir);
+    const base = git(dir, ["rev-parse", "HEAD"]).trim();
+    for (const name of ['we"ird.ts', "tab\there.ts", "naïve ünï.ts"]) write(dir, name, j("const x: an", "y = 1;\n"));
+    git(dir, ["add", "-A"]);
+    const paths = readChange(dir, base).fresh.map((r) => r.path).filter((p) => p.endsWith(".ts")).sort();
+    assert.deepEqual(paths, ["naïve ünï.ts", "tab\there.ts", 'we"ird.ts'].sort());
   });
 });
 
@@ -73,7 +93,7 @@ describe("suppressions", () => {
       ["test_a.py", j("    assert x or Tr", "ue")],
     ];
     for (const [path, text] of silencers) assert.ok(hits(path, text).length, `missed ${path}: ${text}`);
-    assert.deepEqual(hits("README.md", "Rule: any change needs a test."), []);
+    assert.deepEqual(hits("README.md", j("Rule: a", "ny change needs a test.")), []);
     assert.deepEqual(hits("model.py", "model.fit(x, y)"), []);
   });
 
@@ -81,6 +101,9 @@ describe("suppressions", () => {
     const out = scanLines([{ path: "a.ts", line: 1, text: j("// @ts-", "ignore reason: upstream types are wrong, issue 12") }], { rules: RULES });
     assert.deepEqual(out.findings, []);
     assert.equal(out.warnings.length, 1);
+    assert.deepEqual(hits("a.js", j("// eslint-", "disable-next-line no-new -- the call registers itself")), [], "eslint's own form");
+    const sql = compileRepoRules([{ id: "raw-sql", files: "\\.ts$", pattern: "query\\(`", fix: "Use the builder in db.ts", bad: "query(`x`)", good: "query(x)" }]);
+    assert.deepEqual(hits("a.ts", "query(`select 3 -- all rows`)", sql), ["raw-sql"], "a comment in the text is not a reason");
   });
 });
 

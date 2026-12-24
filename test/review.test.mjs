@@ -1,7 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { promotable } from "../scripts/review.mjs";
 import { git, REPO_ROOT, runNode, tmpDir, write } from "./helpers.mjs";
 
 const GATE = join(REPO_ROOT, "scripts/gate.mjs");
@@ -33,11 +34,15 @@ const run = (dir, ...args) => {
 };
 const green = (dir) => assert.equal(run(dir, "run").code, 0);
 const start = (dir, ...more) => run(dir, "review", "--start", ...more);
-function record(dir, body) {
+const CHECKED = { by: "fresh reader", checked: "Read src.mjs and its caller, ran node src.mjs with an empty cart" };
+function record(dir, input) {
+  const body = input.verdict ? { ...CHECKED, ...input } : input;
   const file = join(tmpDir("rec-"), "r.json");
   write(join(file, ".."), "r.json", JSON.stringify(body));
   return run(dir, "review", "--record", file);
 }
+/** The id the program gave the n-th finding it just printed. */
+const idIn = (text, n = 0) => [...text.matchAll(/\b([0-9a-f]{4}-\d+) (?:BLOCKER|UNPROVEN-HIGH|SHOULD-FIX)/g)][n]?.[1];
 const blocker = (extra = {}) => ({
   class: "empty-input", severity: "BLOCKER", path: "src.mjs", line: 1, claim: "An empty cart gives the wrong total",
   proof: { command: "node src.mjs", exit_code: 1, observed: "NaN" }, ...extra,
@@ -100,19 +105,21 @@ describe("the loop converges", () => {
     firstRound(dir);
     const one = record(dir, { verdict: "CHANGES", findings: [blocker()] });
     assert.equal(one.code, 1, one.text);
-    assert.match(one.text, /r1-1/);
+    const id = idIn(one.text);
+    assert.ok(id, one.text);
     assert.match(start(dir).text, /open_findings/);
 
     const reviewed = git(dir, ["rev-parse", "HEAD"]).trim();
     const fix = edit(dir, 5);
-    assert.match(record(dir, { answers: [{ id: "r1-1", status: "fixed", evidence: "abc1234" }] }).text, /not a commit/);
-    assert.equal(record(dir, { answers: [{ id: "r1-1", status: "fixed", evidence: fix }] }).code, 2, "changed since the review");
+    const fixed = (evidence) => record(dir, { answers: [{ id, status: "fixed", evidence }] });
+    assert.match(fixed("abc1234").text, /not a commit/);
+    for (const old of [reviewed, "main"]) assert.match(fixed(old).text, /before this finding/, "an old commit cannot be the fix");
+    assert.equal(fixed(fix).code, 2, "changed since the review");
     green(dir);
     const two = start(dir);
     assert.equal(two.code, 0, two.text);
     assert.match(two.text, new RegExp(`${reviewed.slice(0, 7)}\\.\\.`));
-    assert.match(two.text, /do not repeat/i);
-    assert.match(record(dir, { verdict: "CHANGES", findings: [blocker()] }).text, /already raised as r1-1/);
+    assert.match(two.text, new RegExp(`check that each answer holds.*${id} fixed`, "is"));
     assert.equal(record(dir, { verdict: "APPROVE", findings: [] }).code, 0);
     assert.equal(run(dir, "review").code, 0);
 
@@ -120,6 +127,20 @@ describe("the loop converges", () => {
     const after = run(dir, "review");
     assert.equal(after.code, 2);
     assert.match(after.text, /stale_review/);
+  });
+
+  it("reopens a finding whose fix did not work", () => {
+    const dir = repo();
+    firstRound(dir);
+    const id = idIn(record(dir, { verdict: "CHANGES", findings: [blocker()] }).text);
+    assert.match(record(dir, { verdict: "CHANGES", findings: [blocker()] }).text, /start a round/);
+    record(dir, { answers: [{ id, status: "fixed", evidence: edit(dir, 5) }] });
+    green(dir);
+    start(dir);
+    const again = record(dir, { verdict: "CHANGES", findings: [blocker()] });
+    assert.equal(again.code, 1, again.text);
+    assert.match(again.text, new RegExp(`reopens ${id}`));
+    assert.match(again.text, /PREMISE/);
   });
 
   it("names the shared premise when one class returns, and stops for the owner after three rounds", () => {
@@ -132,7 +153,7 @@ describe("the loop converges", () => {
       bar = [];
       const r = record(dir, { verdict: "CHANGES", findings: [blocker({ claim: `Wrong total, variant ${round}` })] });
       if (round === 2) assert.match(r.text, /PREMISE.*empty-input/s);
-      record(dir, { answers: [{ id: `r${round}-1`, status: "fixed", evidence: edit(dir, 10 + round) }] });
+      record(dir, { answers: [{ id: idIn(r.text), status: "fixed", evidence: edit(dir, 10 + round) }] });
     }
     green(dir);
     const stop = start(dir);
@@ -146,10 +167,12 @@ describe("the loop converges", () => {
   it("does not let the author wave away a blocker alone", () => {
     const dir = repo();
     firstRound(dir);
-    record(dir, { verdict: "CHANGES", findings: [blocker()] });
-    const answer = { id: "r1-1", status: "disproved", evidence: "Ran it with an empty cart and got 0" };
-    assert.match(record(dir, { answers: [answer] }).text, /by/);
-    assert.equal(record(dir, { answers: [{ ...answer, by: "reviewer" }] }).code, 0);
+    const id = idIn(record(dir, { verdict: "CHANGES", findings: [blocker()] }).text);
+    const answer = { id, status: "disproved", evidence: "Ran it with an empty cart and got 0" };
+    for (const by of [undefined, "me", "the author", "Entropy Test", "dev@example.test"]) assert.match(record(dir, { answers: [{ ...answer, by }] }).text, /by/, String(by));
+    const answered = record(dir, { answers: [{ ...answer, by: "reviewer" }] });
+    assert.equal(answered.code, 1, "answered is not approved");
+    assert.match(answered.text, /changes_requested/);
   });
 
   it("hands a class seen in two changes to prune", () => {
@@ -162,9 +185,115 @@ describe("the loop converges", () => {
       firstRound(dir);
       const r = record(dir, { verdict: "CHANGES", findings: [blocker()] });
       assert.equal(/PROMOTE.*empty-input/s.test(r.text), branch === "second", r.text);
-      record(dir, { answers: [{ id: "r1-1", status: "disproved", evidence: "Ran it, the total is 0", by: "reviewer" }] });
+      record(dir, { answers: [{ id: idIn(r.text), status: "disproved", evidence: "Ran it, the total is 0", by: "reviewer" }] });
       save(dir, "ledger");
     }
+  });
+});
+
+describe("nothing slips between the rounds", () => {
+  it("rejects a rejection that says nothing, and a misspelled record", () => {
+    const dir = repo();
+    firstRound(dir);
+    assert.match(record(dir, { verdict: "CHANGES", findings: [] }).text, /what must change/);
+    assert.match(record(dir, { verdict: "APPROVE", finding: [blocker()] }).text, /unknown.*finding/);
+    assert.match(record(dir, { verdict: "CHANGES", findings: [{ ...blocker(), severty: "NOTE" }] }).text, /unknown.*severty/);
+    assert.equal(record(dir, { verdict: "CHANGES", findings: [blocker({ severity: "NOTE", proof: undefined })] }).code, 1, "a rejection is never exit 0");
+  });
+
+  it("goes on when a commit lands in an open round, without skipping what that round had to read", () => {
+    const dir = repo();
+    firstRound(dir);
+    edit(dir, 8);
+    assert.match(record(dir, { verdict: "APPROVE", findings: [] }).text, /stale_review/);
+    green(dir);
+    const again = start(dir);
+    assert.equal(again.code, 0, again.text);
+    assert.match(again.text, /round 1\b/, "an abandoned round is not counted");
+    assert.match(again.text, new RegExp(`Read ${git(dir, ["rev-parse", "main"]).slice(0, 7)}\\.\\.`));
+    assert.equal(record(dir, { verdict: "APPROVE", findings: [] }).code, 0);
+  });
+
+  it("keeps both of two reviews made side by side", () => {
+    const dir = repo();
+    const ledger = join(dir, ".entropy/review.jsonl");
+    firstRound(dir);
+    record(dir, { verdict: "CHANGES", findings: [blocker()] });
+    const mine = readFileSync(ledger, "utf8");
+    unlinkSync(ledger);
+    firstRound(dir);
+    record(dir, { verdict: "APPROVE", findings: [blocker({ severity: "NOTE", proof: undefined, class: "naming", claim: "A clearer name would help here" })] });
+    const theirs = readFileSync(ledger, "utf8");
+    for (const both of [mine + theirs, theirs + mine]) {
+      writeFileSync(ledger, both);
+      const r = run(dir, "review");
+      assert.equal(r.code, 1, r.text);
+      assert.match(r.text, /BLOCKER \[empty-input\]/);
+    }
+  });
+
+  it("uses a gate run only if it compared with the same base", () => {
+    const dir = repo();
+    edit(dir, 3);
+    assert.equal(run(dir, "run", "--base", "HEAD~1").code, 0);
+    assert.match(start(dir, "--bar", BAR).text, /gate_stale/);
+  });
+
+  it("checks that a fault called older really is, and still shows it", () => {
+    const dir = repo();
+    write(dir, "new.mjs", "export const n = NaN;\n");
+    save(dir, "new file");
+    firstRound(dir);
+    assert.match(record(dir, { verdict: "APPROVE", findings: [blocker({ path: "new.mjs", origin: "pre-existing" })] }).text, /not on the base/);
+    const r = record(dir, { verdict: "APPROVE", findings: [blocker({ origin: "pre-existing" })] });
+    assert.match(r.text, /older than this change.*empty-input/is);
+  });
+});
+
+describe("an approval says who looked and at what", () => {
+  it("refuses a bare verdict, the author's own, and a round on uncommitted work", () => {
+    const dir = repo();
+    write(dir, "src.mjs", "export const a = 9;\n");
+    green(dir);
+    assert.match(start(dir, "--bar", BAR).text, /uncommitted/);
+    save(dir, "nine");
+    firstRound(dir);
+    const approve = (more) => record(dir, { verdict: "APPROVE", findings: [], ...more }).text;
+    assert.match(approve({ by: undefined }), /by/);
+    assert.match(approve({ by: "Entropy Test" }), /by/);
+    assert.match(approve({ checked: "ok" }), /checked/);
+    assert.match(approve({}), /PASS \(approved\)/);
+  });
+
+  it("prints PASS and exits 0 only when the tree is approved", () => {
+    const dir = repo();
+    green(dir);
+    assert.match(start(dir, "--bar", BAR).text, /review: OPEN \(round_started\)/);
+    assert.equal(run(dir, "review").code, 2);
+  });
+
+  it("starts afresh when a branch name is used again", () => {
+    const dir = repo();
+    firstRound(dir);
+    record(dir, { verdict: "CHANGES", findings: [blocker()] });
+    save(dir, "ledger");
+    git(dir, ["switch", "main"]);
+    git(dir, ["merge", "--squash", "work"]);
+    save(dir, "Land work");
+    git(dir, ["branch", "-D", "work"]);
+    git(dir, ["switch", "-c", "work"]);
+    write(dir, "src.mjs", "export const a = 77;\n");
+    git(dir, ["add", "-A"]);
+    git(dir, ["-c", "user.name=Entropy Test", "commit", "-m", "again", "--date", "2030-01-01T00:00:00Z"]);
+    green(dir);
+    assert.match(start(dir, "--bar", BAR).text, /round 1/);
+  });
+
+  it("stops asking for a check once one is named, of any kind", () => {
+    const events = ["a", "b"].map((change) => ({ type: "finding", change, class: "empty-input", origin: "introduced" }));
+    assert.deepEqual(promotable(events, []), ["empty-input"]);
+    assert.deepEqual(promotable(events, ["empty-input"]), []);
+    assert.deepEqual(promotable([...events, { type: "encoded", class: "empty-input", held_by: "src/cart.ts" }], []), []);
   });
 });
 
@@ -181,9 +310,21 @@ describe("the pull request text stands on its own", () => {
       write(d, "b.md", text);
       return run(dir, "review", "--body", join(d, "b.md"));
     };
-    assert.equal(check(body(line, "yes, owner")).code, 0, check(body(line, "yes, owner")).text);
+    const real = `${line}\n\nRan node src.mjs with an empty cart: printed 0.`;
+    assert.equal(check(body(real, "yes, owner")).code, 0, check(body(real, "yes, owner")).text);
+    assert.match(check(body(line, "yes")).text, /real use/);
     assert.match(check(body("all green", "yes")).text, /Verification/);
-    assert.match(check(body(line, "")).text, /Round up\?/);
+    assert.match(check(body(real, "")).text, /Round up\?/);
+    const table = (rows) => body(real, "yes").replace(/\| Question[\s\S]*?yes \|\n/, `${rows}\n`);
+    for (const blank of [
+      "Question | Proposed | Answer\n--- | --- | ---\nRound up? | yes |",
+      "| Question | Proposed | Answer |\n| --- | --- | --- |\n| Use a \\| b? | yes | |",
+      "  | Question | Proposed | Answer |\n  | --- | --- | --- |\n  | Round up? | yes | |",
+      "- Round up? Yes, probably.",
+    ]) assert.match(check(table(blank)).text, /nobody has answered|not a table/, blank);
+    for (const fine of ["None", "None.", "| Question | Proposed | Answer |\n| --- | --- | --- |\n| Round up? | yes | yes, owner", "| Question | Proposed | Answer |\r\n| --- | --- | --- |\r\n| Use a \\| b? | yes | a, owner |"]) {
+      assert.equal(check(table(fine)).code, 0, `${fine}\n${check(table(fine)).text}`);
+    }
     assert.match(check(body(line, "yes").replace("## Why\n\nTotals were wrong.\n\n", "")).text, /Why/);
   });
 });

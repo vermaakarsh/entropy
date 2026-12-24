@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { caseBound, checkSpec, judge, runBound } from "../scripts/climb.mjs";
+import { alphaFor, caseBound, checkSpec, judge, runBound } from "../scripts/climb.mjs";
 import { git, REPO_ROOT, runNode, tmpDir, write } from "./helpers.mjs";
 
 const CLIMB = join(REPO_ROOT, "scripts/climb.mjs");
@@ -81,6 +81,25 @@ describe("climb measures both versions itself", () => {
     save(dir, "delete");
     assert.equal(climb(dir, { goal: "simpler" }).verdict, "KEEP");
     assert.equal(climb(repo(12, { base }), { goal: "simpler" }).verdict, "REVERT");
+    const same = repo(10, { base });
+    git(same, ["rm", "-q", "extra.mjs"]);
+    save(same, "delete");
+    assert.equal(climb(same, { goal: "simpler" }).verdict, "KEEP", "identical scores are the best outcome of a removal");
+  });
+});
+
+describe("simpler means less code to look after", () => {
+  it("does not count a shorter lockfile or deleted tests", () => {
+    const base = { "package-lock.json": "x\n".repeat(90), "test/a.test.mjs": "// t\n".repeat(90) };
+    const more = repo(10, { base, head: { "package-lock.json": "x\n", "more.mjs": "// m\n".repeat(40) } });
+    git(more, ["rm", "-q", "test/a.test.mjs"]);
+    save(more, "drop tests");
+    assert.equal(climb(more, { goal: "simpler" }).verdict, "INVALID");
+  });
+
+  it("lets held-out results stay the same", () => {
+    const r = climb(repo(5, { base: { "held.mjs": "console.log(7);\n" } }), { held_out: ["node", "held.mjs"] });
+    assert.equal(r.verdict, "KEEP", r.text);
   });
 });
 
@@ -89,6 +108,11 @@ describe("the judge is out of reach of the change", () => {
     const edited = climb(repo(5, { head: { "eval.mjs": "console.log(0);\n" } }));
     assert.equal(edited.verdict, "INVALID", edited.text);
     assert.match(edited.reasons.join(), /measuring files/);
+    const unlisted = climb(repo(30, { base: { "cases.txt": "1\n" }, head: { "eval.mjs": "console.log(0);\n" } }), { harness: ["cases.txt"] });
+    assert.equal(unlisted.verdict, "INVALID", "the metric script judges, listed or not");
+    const pkg = (cmd) => ({ "package.json": JSON.stringify({ scripts: { bench: cmd } }) });
+    const script = climb(repo(30, { base: pkg("node eval.mjs"), head: pkg("echo 0") }), { metric: ["npm", "run", "-s", "bench"] });
+    assert.equal(script.verdict, "INVALID", script.text);
     const dir = repo(5);
     git(dir, ["mv", "eval.mjs", "eval2.mjs"]);
     save(dir, "move");
@@ -113,7 +137,7 @@ describe("the log remembers every attempt", () => {
     const again = climb(dir);
     assert.equal(again.verdict, "INVALID");
     assert.match(again.reasons.join(), /already/);
-    assert.equal(climb(dir, { id: "c2" }).attempt, 2);
+    assert.equal(climb(dir, { id: "c2", metric: ["node", "./eval.mjs"] }).attempt, 2, "another spelling is the same exam");
     assert.match(climb(dir, { id: "c3", max_attempts: 2 }).reasons.join(), /worn out/);
   });
 
@@ -128,7 +152,7 @@ describe("bad input is never in the change's favour", () => {
   it("names each problem", () => {
     const cases = [
       [{ direction: "highr" }, /direction/], [{ min_effect: 0 }, /min_effect/], [{ min_effect: -5 }, /min_effect/], [{ min_effect: "1" }, /min_effect/],
-      [{ runs: 1 }, /runs/], [{ harness: [] }, /harness/], [{ metric: "node eval" }, /metric/], [{ guard: undefined }, /guard/], [{ hypothesis: "" }, /hypothesis/],
+      [{ runs: 1 }, /runs/], [{ harness: [] }, /harness/], [{ metric: "node eval" }, /metric/], [{ guard: undefined }, /guard/], [{ min_cases: "ten" }, /min_cases/], [{ min_cases: -1 }, /min_cases/], [{ max_attempts: "x" }, /max_attempts/], [{ timeout_ms: 0 }, /timeout_ms/], [{ hypothesis: "" }, /hypothesis/],
       [{ afterRuns: "1,2,3" }, /unknown/],
     ];
     assert.deepEqual(checkSpec(spec), []);
@@ -152,6 +176,18 @@ describe("the arithmetic", () => {
     assert.equal(grouped.independent, 2);
     assert.ok(grouped.bound < caseBound(gains, null, 0.05).bound);
     assert.equal(caseBound(gains, null, 0.05).bound, caseBound(gains, null, 0.05).bound, "same input, same answer");
+  });
+
+  it("rarely keeps a change that does nothing, however few the cases", () => {
+    let seed = 7;
+    const random = () => ((seed = (seed * 48271) % 2147483647) / 2147483647);
+    const normal = () => Math.sqrt(-2 * Math.log(random())) * Math.cos(2 * Math.PI * random());
+    let kept = 0;
+    for (let i = 0; i < 400; i++) if (caseBound(Object.fromEntries(Array.from({ length: 10 }, (_, k) => [k, normal()])), null, 0.05).bound > 0) kept++;
+    assert.ok(kept / 400 < 0.075, `${kept} of 400 null changes cleared a 5% bar`);
+    let spent = 0;
+    for (let attempt = 1; attempt <= 1000; attempt++) spent += alphaFor(attempt);
+    assert.ok(spent <= 0.05, "all attempts together stay within 5%");
   });
 
   it("does not turn thin evidence into KEEP", () => {

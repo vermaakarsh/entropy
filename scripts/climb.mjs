@@ -10,10 +10,10 @@
  * optionally with "groups" (id to source item), "activations" and "answers_by".
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { git, hash16 } from "./rules.mjs";
-import { resolveBase, runArgv, withWorktree } from "./gate.mjs";
+import { git, hash16, isMain, isOurCode } from "./rules.mjs";
+import { errorLine, resolveBase, runArgv, topOf, withCopy } from "./gate.mjs";
 
 export const EXIT = { KEEP: 0, REVERT: 1, INVALID: 2, INCONCLUSIVE: 3 };
 const LOG = ".entropy/climb.tsv";
@@ -32,6 +32,7 @@ export function checkSpec(s) {
   for (const key of ["metric", "guard"]) if (!isArgv(s[key])) why.push(`${key} must be a command as a list of strings`);
   for (const key of ["held_out", "setup"]) if (s[key] !== undefined && !isArgv(s[key])) why.push(`${key} must be a command as a list of strings`);
   if (!isArgv(s.harness)) why.push("harness must list the files that do the measuring, including the test cases");
+  for (const [key, least] of [["min_cases", 2], ["max_attempts", 1], ["timeout_ms", 1]]) if (s[key] !== undefined && !(Number.isInteger(s[key]) && s[key] >= least)) why.push(`${key} must be a whole number of ${least} or more`);
   if (s.goal !== undefined && !["better", "simpler"].includes(s.goal)) why.push('goal must be "better" or "simpler"');
   return why;
 }
@@ -69,8 +70,12 @@ function tCritical(alpha, df) {
   return high;
 }
 
+/** The share of the 5% risk each attempt may use. All attempts together never exceed it. */
+export const alphaFor = (attempt) => 0.05 / (attempt * (attempt + 1));
+
 /** Lower end of a one-sided range for the mean gain over repeated runs. */
 export function runBound(gains, alpha) {
+  if (gains.length < 2) return -Infinity;
   const m = mean(gains);
   const sd = Math.sqrt(gains.reduce((a, g) => a + (g - m) ** 2, 0) / (gains.length - 1));
   return sd === 0 ? m : m - (tCritical(alpha, gains.length - 1) * sd) / Math.sqrt(gains.length);
@@ -99,7 +104,8 @@ export function caseBound(gains, groups, alpha, rounds = 2000) {
     means.push(total / n);
   }
   means.sort((a, b) => a - b);
-  return { bound: means[Math.floor(alpha * rounds)], independent: items.length };
+  // Resampling is too generous with few items, so the stricter of the two bounds counts.
+  return { bound: Math.min(means[Math.floor(alpha * rounds)], runBound(items.map(mean), alpha)), independent: items.length };
 }
 
 export function judge({ mean: gain, bound, minEffect, goal = "better", simpler = false, independent = null, minCases = 0 }) {
@@ -137,12 +143,13 @@ export function parseMeasure(stdout) {
   return { ...m, value: cases ? mean(values) : m.value };
 }
 
-async function measureBoth(cwd, baseDir, argv, spec) {
+async function measureBoth(base, head, argv, spec) {
   const sides = { before: [], after: [] };
   const once = async (side) => {
-    const ran = await runArgv(argv, { cwd: side === "before" ? baseDir : cwd, timeoutMs: spec.timeout_ms || 600_000 });
+    const { dir, env } = side === "before" ? base : head;
+    const ran = await runArgv(argv, { cwd: dir, env, timeoutMs: spec.timeout_ms || 600_000 });
     if (ran.timedOut) throw invalid(`the metric ran out of time on the ${side} side`);
-    if (ran.code !== 0) throw invalid(`the metric failed on the ${side} side: ${ran.stderr.trim().split("\n").pop()}`);
+    if (ran.code !== 0) throw invalid(`the metric failed on the ${side} side: ${errorLine(ran)} (each side is a clean copy, run from the top of the repository; make files that git ignores with setup)`);
     sides[side].push(parseMeasure(ran.stdout));
   };
   // Alternate which side goes first, so a slow drift of the machine cancels out.
@@ -150,13 +157,14 @@ async function measureBoth(cwd, baseDir, argv, spec) {
   return sides;
 }
 
-function compare(sides, spec, alpha) {
+function compare(sides, spec, alpha, sameIsFine) {
   const sign = spec.direction === "higher" ? 1 : -1;
   const ids = (m) => (m.cases ? Object.keys(m.cases).sort().join("\n") : null);
   const all = [...sides.before, ...sides.after];
   if (new Set(all.map(ids)).size > 1) throw invalid("the two sides were scored on different cases");
   const flat = (list) => JSON.stringify(list.map((m) => m.cases ?? m.value));
-  if (sides.after.some((m) => m.activations === 0) || flat(sides.before) === flat(sides.after)) {
+  // Identical results are the best outcome of a removal, and a sign of an unused change otherwise.
+  if (sides.after.some((m) => m.activations === 0) || (!sameIsFine && flat(sides.before) === flat(sides.after))) {
     throw invalid("the change never reached the run: the changed part was not used, or both sides gave identical results");
   }
   const before = median(sides.before.map((m) => m.value));
@@ -187,55 +195,82 @@ function writeRow(path, row) {
   appendFileSync(path, `${COLUMNS.map((c) => cell(row[c])).join("\t")}\n`);
 }
 
+/** Every file that decides the score: those listed, and any the commands name themselves. */
+function readExam(top, base, head, spec) {
+  const list = (commit, path) => git(top, ["ls-tree", "-r", commit, "--", path]).trim();
+  const named = [...spec.metric, ...(spec.held_out || [])].filter((a) => !a.startsWith("-"));
+  if (named.some((a) => isAbsolute(a) && !relative(top, a).startsWith(".."))) throw invalid("name files inside the repository by a path from its top, so that each side runs its own");
+  for (const path of spec.harness) if (!list(base, path)) throw invalid(`${path}, listed in harness, does not exist on the base`);
+  const paths = new Set(spec.harness.map((p) => normalize(p)));
+  for (const arg of named) if (!isAbsolute(arg) && !arg.startsWith("..") && /[./]/.test(arg) && (list(base, arg) || list(head, arg))) paths.add(normalize(arg));
+  const read = (commit) => [...paths].map((p) => list(commit, p)).join("\n");
+  if (read(base) !== read(head)) throw invalid("the change also edits the measuring files; land those first, then measure");
+  if (["npm", "pnpm", "yarn", "bun"].includes(spec.metric[0])) {
+    const scripts = (commit) => JSON.stringify(JSON.parse(git(top, ["show", `${commit}:package.json`])).scripts || {});
+    if (scripts(base) !== scripts(head)) throw invalid("the metric is a package script and the change edits those scripts; land that first, then measure");
+  }
+  // Known by content, so another spelling of the command is still the same exam.
+  const blobs = [...new Set(read(head).split("\n").map((l) => l.split(/\s+/)[2]))].sort();
+  return hash16(JSON.stringify([spec.direction, blobs]));
+}
+
+function removesMoreThanItAdds(top, base, head) {
+  let net = 0;
+  for (const line of git(top, ["diff", "--numstat", "--no-renames", base, head]).split("\n")) {
+    const [plus, minus, path] = line.split("\t");
+    if (path && isOurCode(path)) net += (parseInt(plus, 10) || 0) - (parseInt(minus, 10) || 0);
+  }
+  return net < 0;
+}
+
 export async function climb(spec, { cwd, specPath }) {
   const result = { verdict: "INVALID", reasons: checkSpec(spec), warnings: [] };
   if (result.reasons.length) return result;
-  const log = join(cwd, LOG);
+  const top = topOf(cwd);
+  const log = join(top, LOG);
   let row = null;
   try {
-    const inside = specPath && !relative(cwd, specPath).startsWith("..") ? [`:(exclude,top)${relative(cwd, specPath)}`] : [];
-    if (git(cwd, ["status", "--porcelain", "--", ":/", `:(exclude,top)${LOG}`, ":(exclude,top).entropy/review.jsonl", ...inside]).trim()) throw invalid("there is uncommitted work; commit it so the result can name what it measured");
-    const base = resolveBase(cwd, spec.base);
-    const head = git(cwd, ["rev-parse", "HEAD"]).trim();
-    const judgeFiles = (commit) => git(cwd, ["ls-tree", "-r", commit, "--", ...spec.harness]).trim();
-    const found = spec.harness.every((p) => git(cwd, ["ls-tree", "-r", base.commit, "--", p]).trim());
-    if (!found) throw invalid("a file listed in harness does not exist on the base");
-    if (judgeFiles(base.commit) !== judgeFiles(head)) throw invalid("the change also edits the measuring files; land those first, then measure");
-    const exam = hash16(JSON.stringify([spec.metric, spec.direction, judgeFiles(head)]));
+    const inside = specPath && !relative(top, specPath).startsWith("..") ? [`:(exclude,top)${relative(top, specPath)}`] : [];
+    if (git(top, ["status", "--porcelain", "--", ":/", `:(exclude,top)${LOG}`, ":(exclude,top).entropy/review.jsonl", ...inside]).trim()) throw invalid("there is uncommitted work; commit it so the result can name what it measured");
+    const base = resolveBase(top, spec.base).commit;
+    const head = git(top, ["rev-parse", "HEAD"]).trim();
+    if (base === head) throw invalid("both sides are the same commit, so there is no change to judge");
+    const exam = readExam(top, base, head, spec);
 
     const past = readLog(log);
-    const done = past.filter((r) => r.status !== "STARTED");
     if (past.some((r) => r.id === spec.id)) throw invalid(`id ${spec.id} is already in the log; every attempt needs its own`);
-    const attempt = done.filter((r) => r.exam === exam).length + 1;
+    // Every start counts, or an unlucky run could be stopped and tried again for free.
+    const attempt = past.filter((r) => r.status === "STARTED" && r.exam === exam).length + 1;
     const limit = spec.max_attempts ?? 20;
     if (attempt > limit) throw invalid(`this exam is worn out after ${limit} attempts; use fresh cases`);
+    const done = past.filter((r) => r.status !== "STARTED");
     const cut = past.filter((r) => r.status === "STARTED" && !done.some((d) => d.id === r.id));
     if (cut.length) result.warnings.push(`started but never finished: ${cut.map((r) => r.id).join(", ")}`);
-    if (done.slice(-5).length === 5 && done.slice(-5).every((r) => r.status !== "KEEP")) result.warnings.push("five attempts without a keep: change the layer you work on, not the wording");
+    if (done.length >= 5 && done.slice(-5).every((r) => r.status !== "KEEP")) result.warnings.push("five attempts without a keep: change the layer you work on, not the wording");
 
-    row = { at: new Date().toISOString(), id: spec.id, status: "STARTED", hypothesis: spec.hypothesis, change: spec.change, exam, base: base.commit, head, attempt, runs: spec.runs };
+    row = { at: new Date().toISOString(), id: spec.id, status: "STARTED", hypothesis: spec.hypothesis, change: spec.change, exam, base, head, attempt, runs: spec.runs };
     writeRow(log, row);
 
-    // Each further try at the same exam must clear a higher bar, or luck wins in the end.
-    const alpha = 0.05 / attempt;
-    await withWorktree(cwd, base.commit, spec, async (dir) => {
-      const guard = await runArgv(spec.guard, { cwd, timeoutMs: spec.timeout_ms || 600_000 });
-      const main = compare(await measureBoth(cwd, dir, spec.metric, spec), spec, alpha);
+    const alpha = alphaFor(attempt);
+    const copy = (commit, body) => withCopy(top, commit, spec.setup, (dir, env) => body({ dir, env }));
+    await copy(base, (before) => copy(head, async (after) => {
+      const main = compare(await measureBoth(before, after, spec.metric, spec), spec, alpha, spec.goal === "simpler");
       Object.assign(result, main, { attempt });
-      if (guard.code !== 0) return Object.assign(result, { verdict: "REVERT", reasons: [`the guard failed (exit ${guard.code})`] });
       if (spec.held_out) {
-        const held = compare(await measureBoth(cwd, dir, spec.held_out, spec), spec, alpha);
+        const held = compare(await measureBoth(before, after, spec.held_out, spec), spec, alpha, true);
         result.held_out = held;
         if (attempt > 1) result.warnings.push(`the held-out cases have now informed ${attempt} attempts; call them development data and get fresh ones`);
-        if (held.gain < 0) return Object.assign(result, { verdict: "REVERT", reasons: ["the held-out result got worse"] });
+        if (held.gain < 0) return Object.assign(result, { reasons: ["the held-out result got worse"], verdict: "REVERT" });
       }
-      const [plus, minus] = git(cwd, ["diff", "--numstat", base.commit, head]).split("\n").reduce(([a, b], l) => [a + (parseInt(l, 10) || 0), b + (parseInt(l.split("\t")[1], 10) || 0)], [0, 0]);
-      const { verdict, reason } = judge({ mean: main.gain, bound: main.bound, minEffect: spec.min_effect, goal: spec.goal, simpler: minus > plus, independent: main.independent, minCases: spec.min_cases ?? 10 });
-      Object.assign(result, { verdict, reasons: [reason] });
+      // Last, so that whatever the guard writes cannot change what was measured.
+      const guard = await runArgv(spec.guard, { cwd: after.dir, env: after.env, timeoutMs: spec.timeout_ms || 600_000 });
+      if (guard.code !== 0) return Object.assign(result, { reasons: [`the guard failed: ${guard.timedOut ? "it ran out of time" : errorLine(guard)}`], verdict: "REVERT" });
+      const { verdict, reason } = judge({ mean: main.gain, bound: main.bound, minEffect: spec.min_effect, goal: spec.goal, simpler: removesMoreThanItAdds(top, base, head), independent: main.independent, minCases: spec.min_cases ?? 10 });
       if (verdict === "KEEP" && main.independent === null && spec.runs < 20 && main.bound !== main.gain) result.warnings.push(`provisional: ${spec.runs} noisy runs show it was not worse, not that it is proven`);
-    });
+      return Object.assign(result, { verdict, reasons: [reason] });
+    }));
   } catch (err) {
-    if (!err.invalid && !err.code) throw err;
+    if (!err.invalid && !/^[a-z_]+$/.test(err.code || "")) throw err;
     Object.assign(result, { verdict: "INVALID", reasons: [err.message] });
   }
   if (row) writeRow(log, { ...row, at: new Date().toISOString(), status: result.verdict, before: result.before, after: result.after, gain: result.gain, bound: result.bound, cases: result.independent, note: result.reasons.join("; ") });
@@ -262,7 +297,7 @@ export async function main(argv = process.argv.slice(2)) {
   return EXIT[result.verdict];
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   main().then(
     (code) => (process.exitCode = code),
     (err) => {

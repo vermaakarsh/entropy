@@ -2,7 +2,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { beyond, detectPackageManager, discover, parseOutput, resolveBase, sanitizedEnv } from "../scripts/gate.mjs";
+import { beyond, detectPackageManager, discover, parseOutput, resolveBase } from "../scripts/gate.mjs";
+import { cleanEnv } from "../scripts/rules.mjs";
 import { copyFixture, git, initGit, REPO_ROOT, runNode, tmpDir, write } from "./helpers.mjs";
 
 describe("gate helpers", () => {
@@ -43,8 +44,11 @@ describe("gate helpers", () => {
   });
 
   it("strips nested node:test context from child env", () => {
-    const env = sanitizedEnv({ NODE_TEST_CONTEXT: "child-v8", KEEP: "1" });
+    process.env.GIT_DIR = "/somewhere/else";
+    const env = cleanEnv({ KEEP: "1" });
+    delete process.env.GIT_DIR;
     assert.equal(env.NODE_TEST_CONTEXT, undefined);
+    assert.equal(env.GIT_DIR, undefined, "a git hook must not redirect our own git calls");
     assert.equal(env.KEEP, "1");
   });
 
@@ -58,6 +62,20 @@ describe("gate helpers", () => {
     const read = (parser, stdout) => parseOutput({ parser }, { stdout, stderr: "" }, REPO_ROOT);
     const spec = read("node-test", "✖ case 2 (1.5ms)\nℹ tests 3\nℹ skipped 1\nℹ todo 0\n");
     assert.deepEqual([spec.total, spec.skipped, spec.names], [3, 1, ["case 2"]]);
+    const spec2 = read("node-test", "✖ x (1ms)\n✖ failing tests:\n\ntest at a.test.mjs:3:1\n✖ x (1ms)\n\ntest at b.test.mjs:9:1\n✖ x (1ms)\nℹ tests 2\n");
+    assert.deepEqual(spec2.names, ["a.test.mjs: x", "b.test.mjs: x"]);
+    const two = read("node-test", "# tests 3\n# skipped 0\n# tests 1\n# skipped 1\n");
+    assert.deepEqual([two.total, two.skipped], [4, 1], "every workspace counts");
+    const jest = read("node-test", "  ● cart › empty\nTests:       1 failed, 2 skipped, 3 passed, 6 total\n");
+    assert.deepEqual([jest.total, jest.skipped, jest.names], [6, 2, ["cart › empty"]]);
+    const vitest = read("node-test", " FAIL  src/a.test.ts > cart > empty\n      Tests  1 failed | 4 passed | 1 skipped (6)\n");
+    assert.deepEqual([vitest.total, vitest.skipped, vitest.names], [6, 1, ["src/a.test.ts > cart > empty"]]);
+    const spaced = read("pytest", "FAILED t.py::f[one two-3] - assert 0\nFAILED t.py::f[one three four-3] - assert 0\n2 failed in 0.1s\n");
+    assert.deepEqual(spaced.names, ["t.py::f[one two-3]", "t.py::f[one three four-3]"]);
+    const crates = read("cargo-test", "     Running unittests src/lib.rs (target/debug/deps/aa-0f1e2d)\nrunning 1 test\ntest tests::works ... FAILED\n     Running unittests src/lib.rs (target/debug/deps/bb-9c8b7a)\nrunning 1 test\ntest tests::works ... FAILED\n");
+    assert.deepEqual(crates.names, ["aa: tests::works", "bb: tests::works"]);
+    const short = read("node-test", "not ok 1 - a\n# tests 5\n# fail 3\n");
+    assert.equal(short.names, null, "three failures and one name cannot be compared one by one");
     const nested = read("node-test", "# Subtest: outer\n    # Subtest: inner\n    not ok 1 - inner\nnot ok 1 - outer\n# tests 1\n");
     assert.deepEqual(nested.names, ["outer > inner", "outer"]);
     const py = read("pytest", "FAILED tests/test_a.py::test_x - assert 1 == 2\n1 failed, 4 passed, 2 skipped in 0.1s\n");
@@ -131,10 +149,7 @@ describe("gate init + run", () => {
     const weakened = {
       version: 1,
       min_count: 1,
-      timeouts: { default_ms: 1000 },
-      languages: ["node"],
-      checks: [],
-      diff_checks: { secrets: false, suppressions: false, max_lines_warn: 1000 },
+      checks: [{ id: "nothing", kind: "command", argv: ["true"], parser: "exit-code" }],
     };
     writeFileSync(join(dir, ".entropy/gate.json"), JSON.stringify(weakened, null, 2));
     const run = runNode([
@@ -148,7 +163,7 @@ describe("gate init + run", () => {
     ]);
     assert.equal(run.code, 0, run.stdout + run.stderr);
     const report = JSON.parse(run.stdout);
-    assert.ok(report.checks.length >= 1);
+    assert.deepEqual(report.checks.map((c) => c.id), ["test"]);
   });
 
   it("does not interpolate untrusted refs", () => {

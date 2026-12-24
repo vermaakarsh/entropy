@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, symlinkSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { git, initGit, REPO_ROOT, runNode, tmpDir, write } from "./helpers.mjs";
 
@@ -11,7 +11,7 @@ const KEY = ["AK", "IA", "Q7ZP4LMN8RTVW2XY"].join("");
 const testFile = (names) =>
   `import { it } from "node:test";\nimport assert from "node:assert/strict";\n` +
   names
-    .map(([name, ok, skip]) => `it${skip ? ".skip" : ""}(${JSON.stringify(name)}, () => assert.ok(${ok}));`)
+    .map(([name, ok, skip]) => `it${skip ? ".skip" : ""}(${JSON.stringify(name)}, () => assert.equal(${ok ? 1 : 0}, 1));`)
     .join("\n") +
   "\n";
 
@@ -31,7 +31,7 @@ function repo(files, { init = true } = {}) {
 
 function commit(dir, message) {
   git(dir, ["add", "-A"]);
-  git(dir, ["commit", "-m", message]);
+  git(dir, ["commit", "--allow-empty", "-m", message]);
 }
 
 function gate(dir, ...extra) {
@@ -280,11 +280,154 @@ describe("a model is optional and only advises", () => {
   });
 });
 
+describe("the same name in two places is two failures", () => {
+  it("does not hide a new failure behind an old one with the same name in another file", () => {
+    const dir = repo({ "package.json": JSON.stringify({ type: "module", scripts: { test: "node --test" } }), "a.test.mjs": testFile([["empty input", false]]), "b.test.mjs": testFile([["empty input", true]]) });
+    write(dir, "b.test.mjs", testFile([["empty input", false]]));
+    commit(dir, "break b");
+    const r = gate(dir);
+    assert.equal(r.code, 1, r.text);
+    assert.match(r.report.findings[0].message, /b\.test\.mjs/);
+    assert.equal(r.report.known_failures.length, 1);
+  });
+
+  it("does not hide an error that names no file behind one that does", () => {
+    const lint = (text) => `console.log(${JSON.stringify(text)});\nprocess.exit(1);\n`;
+    const old = "src/a.ts:3:1 error no-var\nFound 1 error";
+    const dir = repo({ "package.json": JSON.stringify({ type: "module", scripts: { test: "node --test a.test.mjs", lint: "node lint.mjs" } }), "a.test.mjs": testFile([["a", true]]), "lint.mjs": lint(old) });
+    write(dir, "lint.mjs", lint(`${old}\nerror: the config file cannot be read`));
+    commit(dir, "break lint");
+    assert.equal(gate(dir).code, 1);
+  });
+});
+
+describe("the tree it names is the tree it judged", () => {
+  it("changes with every kind of file, however git holds it", () => {
+    for (const how of [["add"], ["add", "-N"], null]) {
+      const dir = repo({ "a.test.mjs": testFile([["a", true]]) });
+      write(dir, "new.mjs", "export const a = 1;\n");
+      if (how) git(dir, [...how, "new.mjs"]);
+      const first = gate(dir).report;
+      write(dir, "new.mjs", "export const a = 2;\n");
+      const second = gate(dir).report;
+      assert.notEqual(first.tree, second.tree, String(how));
+      assert.notEqual(first.tree, git(dir, ["rev-parse", "HEAD^{tree}"]).trim(), String(how));
+    }
+  });
+});
+
+describe("it asks for the base when it cannot tell", () => {
+  it("does not compare a branch with itself", () => {
+    const dir = repo({ "a.test.mjs": testFile([["a", true]]) });
+    git(dir, ["branch", "-m", "main", "trunk"]);
+    write(dir, "k.txt", `${KEY}\n`);
+    commit(dir, "key");
+    const r = gate(dir);
+    assert.equal(r.code, 2, r.text);
+    assert.match(r.report.message, /--base/);
+    assert.equal(gate(dir, "--base", "trunk").code, 1);
+  });
+});
+
+describe("ordinary changes pass", () => {
+  const off = ["// eslint-", "disable-next-line no-new"].join("");
+  it("a rename, a helper's cleanup line, a chart value and a typo fix", () => {
+    const base = { "a.test.mjs": testFile([["a", true]]), "old.js": `${off}\n${"// line\n".repeat(20)}`, "README.md": "teh docs\n", "v.mjs": "export const v = 1;\n" };
+    const changes = {
+      rename: (dir) => git(dir, ["mv", "old.js", "new.js"]),
+      cleanup: (dir) => write(dir, "tests/stop.sh", "kill $PID || true\n"),
+      chart: (dir) => write(dir, "values.yaml", "existingSecret: my-release-postgres\nsecretName: app-tls\n"),
+      typo: (dir) => {
+        write(dir, "README.md", "the docs\n");
+        commit(dir, "fix: typo in the docs");
+        write(dir, "b.test.mjs", testFile([["covers old behavior", true]]));
+      },
+      "a fault made and fixed here": (dir) => {
+        write(dir, "v.mjs", "export const v = 3;\n");
+        commit(dir, "Refactor v");
+        write(dir, "v.mjs", "export const v = 1;\n");
+        write(dir, "a.test.mjs", `${testFile([["a", true]])}import { v } from "./v.mjs";\nit("v is 1", () => assert.equal(v, 1));\n`);
+        commit(dir, "fix: v is 1 again");
+      },
+    };
+    for (const [name, change] of Object.entries(changes)) {
+      const dir = repo(base);
+      change(dir);
+      commit(dir, "change");
+      const r = gate(dir);
+      assert.equal(r.code, 0, `${name}: ${r.text}`);
+    }
+  });
+
+  it("accepts a known-safe value added here, and says that a person must agree", () => {
+    const dir = repo({ "a.test.mjs": testFile([["a", true]]) });
+    write(dir, "demo.txt", `${KEY}\n`);
+    commit(dir, "demo key");
+    const [finding] = gate(dir).report.findings;
+    const config = JSON.parse(readFileSync(join(dir, ".entropy/gate.json"), "utf8"));
+    write(dir, ".entropy/gate.json", JSON.stringify({ ...config, known_safe: [finding.safe_id] }));
+    commit(dir, "allow the demo key");
+    const r = gate(dir);
+    assert.equal(r.code, 0, r.text);
+    assert.ok(r.report.warnings.some((w) => w.code === "known-safe-added" && w.path === "demo.txt"));
+  });
+});
+
+describe("a new rule is tried on the branch that adds it", () => {
+  const rule = { id: "no-eval", files: "\\.mjs$", pattern: "\\beval\\(", fix: "Call the function directly", bad: "eval(x)", good: "evaluate(x)" };
+  const setRules = (dir, rules) => {
+    const config = JSON.parse(readFileSync(join(dir, ".entropy/gate.json"), "utf8"));
+    write(dir, ".entropy/gate.json", JSON.stringify({ ...config, rules }));
+  };
+  it("runs it there, refuses one that fails its own proof, and lets a branch repair a broken base", () => {
+    const dir = repo({ "a.test.mjs": testFile([["a", true]]) });
+    setRules(dir, [rule]);
+    commit(dir, "rule");
+    assert.equal(gate(dir).code, 0);
+    write(dir, "b.mjs", "eval(1);\n");
+    const caught = gate(dir);
+    assert.equal(caught.code, 1, caught.text);
+    assert.ok(caught.report.findings.some((f) => f.rule === "no-eval"));
+
+    write(dir, "b.mjs", "");
+    setRules(dir, [{ ...rule, good: "eval(y)" }]);
+    const broken = gate(dir);
+    assert.equal(broken.code, 2, broken.text);
+    assert.equal(broken.report.reason, "unproven_rule");
+
+    commit(dir, "broken rule");
+    git(dir, ["branch", "-f", "main", "HEAD"]);
+    write(dir, "c.txt", "c\n");
+    assert.equal(gate(dir).code, 2, "an unrelated branch cannot run on a broken base");
+    setRules(dir, [rule]);
+    const repair = gate(dir);
+    assert.equal(repair.code, 0, repair.text);
+    assert.ok(repair.report.warnings.some((w) => w.code === "base-gate-broken"));
+  });
+});
+
 describe("init works from an empty project", () => {
+  it("brings climb along, and lets two branches' ledgers merge", () => {
+    const dir = repo({ "a.test.mjs": testFile([["a", true]]), ".gitattributes": "*.png binary\n" });
+    assert.equal(runNode([join(dir, ".entropy/climb.mjs")], dir).code, 2);
+    const attributes = readFileSync(join(dir, ".gitattributes"), "utf8");
+    assert.match(attributes, /^\*\.png binary$/m);
+    assert.match(attributes, /^\.entropy\/review\.jsonl merge=union$/m);
+    runNode([GATE, "init", "--force", "--cwd", dir]);
+    assert.equal(readFileSync(join(dir, ".gitattributes"), "utf8"), attributes, "a second init adds nothing");
+  });
+
+
   it("copies a runnable gate next to its config, with no machine paths in it", () => {
     const dir = repo({ "a.test.mjs": testFile([["a", true]]) });
-    const run = runNode([join(dir, ".entropy/gate.mjs"), "run", "--json"], dir);
-    assert.equal(run.code, 0, run.stdout + run.stderr);
+    // Reached through a symlink as well: a script that decides it was only imported exits 0 in silence.
+    const link = join(tmpDir("link-"), "project");
+    symlinkSync(dir, link);
+    for (const root of [dir, realpathSync(dir), link]) {
+      const run = runNode([join(root, ".entropy/gate.mjs"), "run", "--json"], root);
+      assert.equal(run.code, 0, run.stdout + run.stderr);
+      assert.equal(JSON.parse(run.stdout).verdict, "PASS", `ran nothing from ${root}`);
+    }
     assert.doesNotMatch(git(dir, ["show", "main:.entropy/gate.json"]), /"\//);
   });
 

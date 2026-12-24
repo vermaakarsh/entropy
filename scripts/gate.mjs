@@ -9,11 +9,11 @@
  * Exit: 0 PASS | 1 FAIL | 2 ERROR, could not decide | 3 BASE_RED, cannot compare
  */
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { RULES, compileRepoRules, git, isSource, isTestFile, readChange, scanLines } from "./rules.mjs";
+import { RULES, cleanEnv, compileRepoRules, git, isMain, isSource, isTestFile, readChange, scanLines } from "./rules.mjs";
 import { reviewMain } from "./review.mjs";
 
 export const EXIT = { PASS: 0, FAIL: 1, ERROR: 2, BASE_RED: 3 };
@@ -31,7 +31,7 @@ export const bad = (code, message) => Object.assign(new Error(message), { code }
 const CONFIG_KEYS = new Set(["version", "min_count", "timeouts", "checks", "rules", "known_safe", "setup", "advisor"]);
 const CHECK_KEYS = new Set(["id", "kind", "argv", "parser", "timeout_ms", "min_count", "count_glob"]);
 const RETIRED = new Set(["languages", "generated_allowlist", "lockfile_allowlist", "diff_checks", "required", "baseline", "diff_scoped"]);
-const PARSERS = new Set(["node-test", "node-test-tap", "node-test-loose", "pytest", "unittest", "go-test-json", "cargo-test", "gofmt", "clippy-json", "file-count", "exit-code", "always-one"]);
+const PARSERS = new Set(["node-test", "node-test-tap", "node-test-loose", "pytest", "unittest", "go-test-json", "cargo-test", "gofmt", "clippy-json", "file-count", "exit-code"]);
 
 export function validateConfig(config) {
   const fail = (why) => {
@@ -121,28 +121,43 @@ export function discover(root) {
 
 // --------------------------------------------------------------- running checks
 
-export function sanitizedEnv(extra) {
-  const env = { ...process.env, ...(extra || {}) };
-  delete env.NODE_TEST_CONTEXT;
-  delete env.NODE_CHANNEL_FD;
-  return env;
+const live = { copies: new Set(), children: new Set() };
+const killGroup = (pid, signal) => {
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    /* already gone */
+  }
+};
+
+/** An interrupted run must not leave a measurement running or a copy behind. */
+function armSignals() {
+  if (live.armed) return;
+  live.armed = true;
+  for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) {
+    process.on(signal, () => {
+      for (const pid of live.children) killGroup(pid, "SIGKILL");
+      for (const dir of live.copies) rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+      process.exit(code);
+    });
+  }
 }
 
-export function runArgv(argv, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, input } = {}) {
+export function runArgv(argv, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, input, env } = {}) {
+  armSignals();
   return new Promise((done) => {
-    const child = spawn(argv[0], argv.slice(1), { cwd, env: sanitizedEnv(), detached: true, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+    const child = spawn(argv[0], argv.slice(1), { cwd, env: cleanEnv(env), detached: true, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
     const out = { code: 1, stdout: "", stderr: "", timedOut: false, missing: false };
-    const kill = (signal) => {
-      try {
-        process.kill(-child.pid, signal);
-      } catch {
-        /* already gone */
-      }
+    if (child.pid) live.children.add(child.pid);
+    const ended = (result) => {
+      clearTimeout(timer);
+      live.children.delete(child.pid);
+      done(result);
     };
     const timer = setTimeout(() => {
       out.timedOut = true;
-      kill("SIGTERM");
-      setTimeout(() => kill("SIGKILL"), 400).unref();
+      killGroup(child.pid, "SIGTERM");
+      setTimeout(() => killGroup(child.pid, "SIGKILL"), 400).unref();
     }, timeoutMs);
     child.stdout.on("data", (d) => (out.stdout += d));
     child.stderr.on("data", (d) => (out.stderr += d));
@@ -150,14 +165,8 @@ export function runArgv(argv, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, input } = {
       child.stdin.on("error", () => {});
       child.stdin.end(input);
     }
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      done({ ...out, code: 127, missing: err.code === "ENOENT", stderr: `${out.stderr}${err.message}` });
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      done({ ...out, code: code ?? 1, missing: code === 127 });
-    });
+    child.on("error", (err) => ended({ ...out, code: 127, missing: err.code === "ENOENT", stderr: `${out.stderr}${err.message}` }));
+    child.on("close", (code) => ended({ ...out, code: code ?? 1, missing: code === 127 }));
   });
 }
 
@@ -168,46 +177,76 @@ function countFiles(root, extension) {
 
 const sum = (text, re) => [...text.matchAll(re)].reduce((n, m) => n + Number(m[1]), 0);
 const first = (text, re) => Number(re.exec(text)?.[1] || 0);
-const unique = (names) => [...new Set(names)];
 
-/** How much ran, how much was skipped, and the exact name of each failure (null: no names in the output). */
+/** Totals and failures from the common JavaScript runners: node, jest, vitest, mocha. */
+function parseNode(text) {
+  const names = [];
+  const lines = text.split("\n");
+  const place = (l) => l?.replace(/^\s*location: '(?:file:\/\/)?|:\d+:\d+'?\s*$/g, "");
+  let total = sum(text, /^(?:#|ℹ) tests (\d+)/gm);
+  if (total) {
+    const stack = [];
+    const summary = lines.findIndex((l) => /^✖ failing tests:/.test(l));
+    lines.forEach((line, i) => {
+      const sub = /^( *)# Subtest: (.+)$/.exec(line);
+      if (sub) stack.splice(sub[1].length / 4, stack.length, sub[2]);
+      const tap = /^( *)not ok \d+ - (.+?)(?: # .*)?$/.exec(line);
+      if (tap) {
+        const where = lines.slice(i + 1, i + 8).find((l) => /^\s*location: '/.test(l));
+        names.push(`${where ? `${place(where)}: ` : ""}${[...stack.slice(0, tap[1].length / 4), tap[2]].join(" > ")}`);
+      }
+      const spec = /^\s*✖ (.+?)(?: \([\d.]+ms\))?$/.exec(line);
+      if (!spec || i === summary) return;
+      // The closing summary names each file, so where there is one, only that part counts.
+      if (summary < 0) names.push(spec[1]);
+      else if (i > summary) names.push(`${/^test at (.+):\d+:\d+$/.exec(lines[i - 1])?.[1] ?? "?"}: ${spec[1]}`);
+    });
+    return { total, skipped: sum(text, /^(?:#|ℹ) skipped (\d+)/gm) + sum(text, /^(?:#|ℹ) todo (\d+)/gm), failed: sum(text, /^(?:#|ℹ) fail (\d+)/gm), names };
+  }
+  const jest = [...text.matchAll(/^\s*Tests:\s+(.+)$/gm)].map((m) => m[1]).join(" ");
+  const vitest = [...text.matchAll(/^\s*Tests\s+(.+\(\d+\))$/gm)].map((m) => m[1]).join(" ");
+  const counts = jest || vitest || text;
+  const word = (re) => sum(counts, re);
+  total = jest ? word(/(\d+) total/g) : vitest ? word(/\((\d+)\)/g) : word(/^\s*(\d+) (?:passing|failing|pending)\b/gm);
+  for (const line of lines) {
+    const m = /^\s*● (.+ › .+)$/.exec(line) || /^\s*FAIL\s+(.+ > .+)$/.exec(line);
+    if (m && !names.includes(m[1])) names.push(m[1]);
+  }
+  return { total, skipped: jest || vitest ? word(/(\d+) (?:skipped|todo)/g) : word(/^\s*(\d+) pending\b/gm), failed: jest || vitest ? word(/(\d+) failed/g) : word(/^\s*(\d+) failing\b/gm), names };
+}
+
+/** How much ran, how much was skipped, and the exact name of each failure (null: they cannot be told apart). */
 export function parseOutput(check, ran, root) {
-  const text = `${ran.stdout}\n${ran.stderr}`.replace(/\u001b\[[0-9;]*m/g, "");
+  // Each side runs in its own folder, so that folder's name must not make a failure look new.
+  const strip = (t) => [root, existsSync(root) ? realpathSync(root) : root].reduce((all, dir) => all.replaceAll(`${dir}/`, ""), t.replace(/\u001b\[[0-9;]*m/g, ""));
+  const text = strip(`${ran.stdout}\n${ran.stderr}`);
+  const listed = (names, failed = 0) => (names.length && names.length >= failed ? names : null);
   const located = () => {
     const names = [];
     for (const line of text.split("\n")) {
       const m = /^\s*(?:Diff in )?([\w@./\\-]+\.\w+)[:(]\d+(?:[:,]\d+)?\)?:?\s*(.*)$/.exec(line);
       if (m) names.push(`${m[1]}: ${m[2]}`.trim());
+      // An error with no file is still an error. Numbers in it are mostly counts of the rest.
+      else if (/\b(?:error|fatal|failed|exception)\b/i.test(line)) names.push(line.trim().replace(/\d+/g, "#"));
     }
-    return names.length ? names : null;
+    return listed(names);
   };
   switch (check.parser) {
     case "node-test":
     case "node-test-tap":
     case "node-test-loose": {
-      const total = first(text, /^(?:#|ℹ) tests (\d+)/m) || first(text, /(\d+)\s+(?:passing|passed)\b/i);
-      const skipped = first(text, /^(?:#|ℹ) skipped (\d+)/m) + first(text, /^(?:#|ℹ) todo (\d+)/m);
-      const names = [];
-      const stack = [];
-      for (const line of text.split("\n")) {
-        const sub = /^( *)# Subtest: (.+)$/.exec(line);
-        if (sub) stack.splice(sub[1].length / 4, stack.length, sub[2]);
-        const tap = /^( *)not ok \d+ - (.+?)(?: # .*)?$/.exec(line);
-        if (tap) names.push([...stack.slice(0, tap[1].length / 4), tap[2]].join(" > "));
-        const spec = /^\s*✖ (.+?)(?: \([\d.]+ms\))?$/.exec(line);
-        if (spec && spec[1] !== "failing tests:") names.push(spec[1]);
-      }
-      return { total, skipped, names: names.length ? unique(names) : null };
+      const { total, skipped, failed, names } = parseNode(text);
+      return { total, skipped, names: listed(names, failed) };
     }
     case "pytest": {
       const skipped = first(text, /(\d+) skipped/);
       const total = first(text, /(\d+) passed/) + first(text, /(\d+) failed/) + first(text, /(\d+) errors?\b/) + skipped;
-      const names = [...text.matchAll(/^(?:FAILED|ERROR) (\S+)/gm)].map((m) => m[1]);
-      return { total, skipped, names: names.length ? unique(names) : null };
+      const names = [...text.matchAll(/^(?:FAILED|ERROR) (.+?)(?: - .*)?$/gm)].map((m) => m[1]);
+      return { total, skipped, names: listed(names, first(text, /(\d+) failed/) + first(text, /(\d+) errors?\b/)) };
     }
     case "unittest": {
       const names = [...text.matchAll(/^(?:FAIL|ERROR): (.+)$/gm)].map((m) => m[1]);
-      return { total: first(text, /Ran (\d+) tests?/), skipped: first(text, /skipped=(\d+)/), names: names.length ? unique(names) : null };
+      return { total: first(text, /Ran (\d+) tests?/), skipped: first(text, /skipped=(\d+)/), names: listed(names) };
     }
     case "go-test-json": {
       const seen = { pass: 0, fail: 0, skip: 0 };
@@ -218,11 +257,18 @@ export function parseOutput(check, ran, root) {
         if (event.Test && event.Action in seen) seen[event.Action]++;
         if (event.Action === "fail") names.push(event.Test ? `${event.Package} ${event.Test}` : event.Package);
       }
-      return { total: seen.pass + seen.fail + seen.skip, skipped: seen.skip, names: names.length ? unique(names) : null };
+      return { total: seen.pass + seen.fail + seen.skip, skipped: seen.skip, names: listed(names) };
     }
     case "cargo-test": {
-      const names = [...text.matchAll(/^test (.+?) \.\.\. FAILED$/gm)].map((m) => m[1]);
-      return { total: sum(text, /^running (\d+) tests?/gm), skipped: sum(text, /(\d+) ignored;/g), names: names.length ? unique(names) : null };
+      const names = [];
+      let crate = "";
+      // Cargo prints which binary it runs on stderr, so put the two streams side by side where we can.
+      for (const line of text.split("\n")) {
+        crate = /^\s*Running .*\/([\w-]+)-[0-9a-f]+\)/.exec(line)?.[1] ?? /^\s*Doc-tests (\S+)/.exec(line)?.[1] ?? crate;
+        const failed = /^test (.+?) \.\.\. FAILED$/.exec(line);
+        if (failed) names.push(crate ? `${crate}: ${failed[1]}` : failed[1]);
+      }
+      return { total: sum(text, /^running (\d+) tests?/gm), skipped: sum(text, /(\d+) ignored;/g), names: listed(names, sum(text, /(\d+) failed;/g)) };
     }
     case "gofmt": {
       const names = ran.stdout.split("\n").map((s) => s.trim()).filter(Boolean);
@@ -247,9 +293,9 @@ export function parseOutput(check, ran, root) {
 
 const SETUP_FAULT = /ERR_MODULE_NOT_FOUND|Cannot find (?:module|package)|ModuleNotFoundError|No module named/;
 
-async function runCheck(check, config, cwd) {
+async function runCheck(check, config, cwd, env) {
   const started = Date.now();
-  const ran = await runArgv(check.argv, { cwd, timeoutMs: check.timeout_ms || config.timeouts?.default_ms });
+  const ran = await runArgv(check.argv, { cwd, env, timeoutMs: check.timeout_ms || config.timeouts?.default_ms });
   const result = { id: check.id, kind: check.kind || "command", argv: check.argv, duration_ms: Date.now() - started };
   const tail = () => `${ran.stdout}\n${ran.stderr}`.trim().split("\n").slice(-6).join("\n");
   if (ran.timedOut) return { ...result, status: "TIMEOUT", reason: "timeout", total: 0, skipped: 0, names: null, tail: tail() };
@@ -290,60 +336,132 @@ export function resolveBase(cwd, named) {
     const start = commit && tryGit(cwd, ["merge-base", commit, "HEAD"]);
     if (start) return { ref, commit: start };
   }
+  // Comparing HEAD with itself looks at nothing, so do it only when there is nothing else to compare with.
+  const others = git(cwd, ["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"]).split("\n").filter(Boolean);
+  if (others.length > 1) throw bad("base_unreadable", "cannot tell which branch this one will merge into; name it with --base <branch>");
   return { ref: "HEAD", commit: git(cwd, ["rev-parse", "HEAD"]).trim() };
 }
+
+/** Commands always run from the top of the repository, wherever the user stands. */
+export const topOf = (cwd) => tryGit(cwd, ["rev-parse", "--show-toplevel"]) || cwd;
 
 /** Content hash of tracked files plus the given untracked ones; ledgers are left out. */
 export function treeId(cwd, untracked) {
   const extra = untracked ?? git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean);
   const dir = mkdtempSync(join(tmpdir(), "entropy-index-"));
   try {
-    const env = { ...process.env, GIT_INDEX_FILE: join(dir, "index") };
-    git(cwd, ["read-tree", "HEAD"], { env });
-    git(cwd, ["add", "-u", "--", ":/"], { env });
+    const env = { GIT_INDEX_FILE: join(dir, "index") };
+    // Start from the real index, so that a file only staged or marked with `add -N` counts too.
+    const index = resolve(cwd, git(cwd, ["rev-parse", "--git-path", "index"]).trim());
+    if (existsSync(index)) {
+      copyFileSync(index, env.GIT_INDEX_FILE);
+      // Git trusts a file's timestamp only if the index is newer. A copy is, so give it the old time back.
+      const { atime, mtime } = statSync(index);
+      utimesSync(env.GIT_INDEX_FILE, atime, new Date(Math.floor(mtime.getTime()) - 1));
+    } else git(cwd, ["read-tree", "HEAD"], env);
+    git(cwd, ["add", "-u", "--", ":/"], env);
     const present = extra.filter((p) => existsSync(join(cwd, p)));
-    if (present.length) git(cwd, ["add", "--", ...present], { env });
-    git(cwd, ["rm", "-q", "--cached", "--ignore-unmatch", "--", ...LEDGERS], { env });
-    return git(cwd, ["write-tree"], { env }).trim();
+    if (present.length) git(cwd, ["add", "--", ...present], env);
+    git(cwd, ["rm", "-q", "--cached", "--ignore-unmatch", "--", ...LEDGERS], env);
+    return git(cwd, ["write-tree"], env).trim();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
-function readRules(cwd, base) {
-  const fromBase = tryGit(cwd, ["show", `${base.commit}:${CONFIG}`]);
+/**
+ * The base's rules decide. Rules this branch adds run as well, so a new rule is tried
+ * where it is written, and an invalid gate.json is caught before it lands on everyone.
+ */
+function readRules(cwd, base, warnings) {
   const parse = (text, where) => {
     try {
       return validateConfig(JSON.parse(text));
     } catch (err) {
-      throw bad(err.code || "bad_config", `${where}: ${err.message}`);
+      throw bad(/^[a-z_]+$/.test(err.code || "") ? err.code : "bad_config", `${where}: ${err.message}`);
     }
   };
-  if (fromBase) return { config: parse(fromBase, `${CONFIG} on ${base.ref}`), from: `base ${base.commit.slice(0, 7)}` };
-  const local = readIf(cwd, CONFIG);
-  if (!local) throw bad("bad_config", `missing ${CONFIG}; run: node gate.mjs init`);
-  return { config: parse(local, CONFIG), from: "this branch, because the base has none yet" };
+  const text = readIf(cwd, CONFIG);
+  const mine = text ? parse(text, `${CONFIG} on this branch`) : null;
+  const theirs = tryGit(cwd, ["show", `${base.commit}:${CONFIG}`]);
+  if (!theirs) {
+    if (!mine) throw bad("bad_config", `missing ${CONFIG}; run: node gate.mjs init`);
+    return { config: { ...mine, claimedSafe: [] }, from: "this branch, because the base has none yet" };
+  }
+  let config;
+  try {
+    config = parse(theirs, `${CONFIG} on ${base.ref}`);
+  } catch (err) {
+    if (!mine || theirs === text.trim()) throw err;
+    warnings.push({ code: "base-gate-broken", message: `a person must accept this repair, judged by its own rules: ${err.message}` });
+    return { config: { ...mine, claimedSafe: [] }, from: "this branch, because the base's gate.json is broken" };
+  }
+  const known = new Set(config.repoRules.map((r) => JSON.stringify([r.id, r.files.source, r.re.source])));
+  const added = (mine?.repoRules || []).filter((r) => !known.has(JSON.stringify([r.id, r.files.source, r.re.source])));
+  const claimedSafe = (mine?.known_safe || []).filter((id) => !(config.known_safe || []).includes(id));
+  return { config: { ...config, claimedSafe, repoRules: [...config.repoRules, ...added] }, from: `base ${base.commit.slice(0, 7)}${added.length ? `, plus ${added.length} new here` : ""}` };
 }
 
-const DEPS = ["node_modules", ".venv", "venv"];
+const within = (dir, path) => path === dir || path.startsWith(`${dir}/`);
 
-/** A copy of `commit` with the same installed packages, so both sides run in equal setups. */
-export async function withWorktree(cwd, commit, config, body) {
-  const dir = mkdtempSync(join(tmpdir(), "entropy-base-"));
-  git(cwd, ["worktree", "add", "--detach", "--quiet", dir, commit]);
-  try {
-    for (const dep of DEPS) if (has(cwd, dep) && !has(dir, dep)) symlinkSync(join(cwd, dep), join(dir, dep));
-    if (config?.setup) {
-      const ran = await runArgv(config.setup, { cwd: dir, timeoutMs: 600_000 });
-      if (ran.code !== 0) throw bad("base_not_measured", `setup failed on the base: ${ran.stderr.trim().split("\n").pop()}`);
+/**
+ * Give a copy the installed packages without giving it the folder that holds them.
+ * A package that is really part of this repository points at the copy's own version.
+ */
+function linkPackages(top, dir) {
+  const source = join(top, "node_modules");
+  if (existsSync(source) && !has(dir, "node_modules")) {
+    const link = (name) => {
+      const from = join(source, name);
+      if (!existsSync(from)) return;
+      const real = realpathSync(from);
+      const ours = within(top, real) && !within(realpathSync(source), real);
+      symlinkSync(ours ? join(dir, relative(top, real)) : from, join(dir, "node_modules", name));
+    };
+    mkdirSync(join(dir, "node_modules"));
+    for (const name of readdirSync(source).filter((n) => n !== ".cache")) {
+      if (!name.startsWith("@")) link(name);
+      else {
+        mkdirSync(join(dir, "node_modules", name));
+        for (const scoped of readdirSync(join(source, name))) link(join(name, scoped));
+      }
     }
-    return await body(dir);
+  }
+  for (const env of [".venv", "venv"]) if (has(top, env) && !has(dir, env)) symlinkSync(join(top, env), join(dir, env));
+}
+
+/**
+ * Run `body` in a private copy of `commit`. The copy only reads the user's object store:
+ * it is no worktree, so nothing here can touch their index, branches or worktree list.
+ */
+export async function withCopy(top, commit, setup, body) {
+  armSignals();
+  const root = realpathSync(top);
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "entropy-copy-")));
+  live.copies.add(dir);
+  try {
+    git(dir, ["init", "-q", "--template=", `--object-format=${git(root, ["rev-parse", "--show-object-format"]).trim()}`]);
+    mkdirSync(join(dir, ".git/objects/info"), { recursive: true });
+    writeFileSync(join(dir, ".git/objects/info/alternates"), `${resolve(root, git(root, ["rev-parse", "--git-path", "objects"]).trim())}\n`);
+    const shallow = resolve(root, git(root, ["rev-parse", "--git-path", "shallow"]).trim());
+    if (existsSync(shallow)) copyFileSync(shallow, join(dir, ".git/shallow"));
+    for (const line of (tryGit(root, ["config", "--local", "--get-regexp", "^(core\\.(autocrlf|eol|symlinks|ignorecase)|filter\\.|user\\.)"]) || "").split("\n").filter(Boolean)) {
+      git(dir, ["config", line.split(" ")[0], line.split(" ").slice(1).join(" ")]);
+    }
+    git(dir, ["update-ref", "--no-deref", "HEAD", commit]);
+    git(dir, ["reset", "-q", "--hard"]);
+    // An editable Python install points at the user's checkout; the copy's own source must win.
+    const python = has(dir, "pyproject.toml", "setup.py", "setup.cfg") ? { PYTHONPATH: [join(dir, "src"), dir, process.env.PYTHONPATH].filter(Boolean).join(":") } : {};
+    // With setup, the copy installs its own packages. A link here would let it empty the user's.
+    if (!setup) linkPackages(root, dir);
+    else {
+      const ran = await runArgv(setup, { cwd: dir, env: python, timeoutMs: 600_000 });
+      if (ran.code !== 0) throw bad("base_not_measured", `setup failed in a clean copy: ${errorLine(ran)}`);
+    }
+    return await body(dir, python);
   } finally {
-    // Drop the links first, so nothing below can reach the real packages through them.
-    for (const dep of DEPS) if (lstatSync(join(dir, dep), { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(join(dir, dep));
-    tryGit(cwd, ["worktree", "remove", "--force", dir]);
-    rmSync(dir, { recursive: true, force: true });
-    tryGit(cwd, ["worktree", "prune"]);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    live.copies.delete(dir);
   }
 }
 
@@ -360,20 +478,53 @@ export function beyond(head, base) {
   });
 }
 
-const FIX = /^(?:bug)?fix(?:\([^)]*\))?!?:/i;
+const FIX = /^(?:bug|hot)?fix(?:\([^)]*\))?!?:/i;
+const MAX_FIXES = 5;
 
-async function compareWithBase({ cwd, base, config, head, change, commits, out }) {
+/**
+ * Each fix must bring a test that fails on the code just before it. The commit's own
+ * parent is used, so a fault made and fixed on one branch is judged fairly.
+ */
+async function proveFixes({ cwd, base, config, change, commits, out }) {
+  const branch = tryGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]) || "";
+  const pick = (files) => ({ code: files.some((f) => isSource(f) && !isTestFile(f)), tests: files.filter((f) => isTestFile(f)) });
+  let fixes = commits.filter((c) => FIX.test(c.subject)).map((c) => ({ name: c.subject, before: `${c.id}^`, after: c.id, ...pick(git(cwd, ["diff-tree", "--no-commit-id", "--name-only", "--diff-filter=d", "-r", "-z", c.id]).split("\0").filter(Boolean)) }));
+  if (!fixes.length && /(?:^|\/)(?:bug|hot)?fix[/-]/.test(branch)) fixes = [{ name: branch, before: base.commit, after: null, ...pick(change.files.filter((f) => f.status !== "D").map((f) => f.path)) }];
+  fixes = fixes.filter((f) => f.code);
+  if (fixes.length > MAX_FIXES) out.warnings.push({ code: "fix-proof-unclear", message: `only the latest ${MAX_FIXES} of ${fixes.length} fixes were tried on the old code` });
+  for (const fix of fixes.slice(0, MAX_FIXES)) {
+    if (!fix.tests.length) {
+      out.warnings.push({ code: "fix-without-test", message: `"${fix.name}" changes code but no test, so nothing shows the fault or keeps it away` });
+      continue;
+    }
+    await withCopy(cwd, git(cwd, ["rev-parse", fix.before]).trim(), config.setup, async (dir, env) => {
+      const checks = config.checks.filter((c) => c.kind === "test");
+      const old = new Map();
+      for (const c of checks) old.set(c.id, await runCheck(c, config, dir, env));
+      for (const path of fix.tests) {
+        mkdirSync(dirname(join(dir, path)), { recursive: true });
+        if (fix.after) writeFileSync(join(dir, path), git(cwd, ["show", `${fix.after}:${path}`]));
+        else copyFileSync(join(cwd, path), join(dir, path));
+      }
+      let unclear = !checks.length;
+      for (const c of checks) {
+        const now = await runCheck(c, config, dir, env);
+        if (now.setupFault || now.status === "ERROR" || now.status === "TIMEOUT") unclear = true;
+        else if (now.status === "FAIL" && (!now.names || beyond(now.names, old.get(c.id).names || []).length)) return;
+      }
+      if (unclear) out.warnings.push({ code: "fix-proof-unclear", message: `the tests of "${fix.name}" could not run on the old code, so nothing shows they catch the fault` });
+      else out.findings.push({ check: "fix-proof", rule: "vacuous-fix", path: fix.tests[0], message: `the tests of "${fix.name}" also pass on the code before it`, fix: "Write the test so that it fails without the fix." });
+    });
+  }
+}
+
+async function compareWithBase({ cwd, base, config, head, commits, out }) {
   const need = head.filter((r) => r.status === "FAIL" || r.status === "TIMEOUT" || (r.kind === "test" && r.total !== null));
   if (!need.length) return;
   const checkOf = (id) => config.checks.find((c) => c.id === id);
-  const branch = tryGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]) || "";
-  const isFix = /(?:^|\/)(?:bug|hot)?fix[/-]/.test(branch) || commits.some((c) => FIX.test(c.subject));
-  const tests = change.files.filter((f) => f.status !== "D" && isTestFile(f.path)).map((f) => f.path);
-  if (isFix && !tests.length) out.warnings.push({ code: "fix-without-test", message: "this change is named a fix but changes no test" });
-
-  await withWorktree(cwd, base.commit, config, async (dir) => {
+  await withCopy(cwd, base.commit, config.setup, async (dir, env) => {
     const before = new Map();
-    for (const r of need) before.set(r.id, await runCheck(checkOf(r.id), config, dir));
+    for (const r of need) before.set(r.id, await runCheck(checkOf(r.id), config, dir, env));
     for (const r of need) {
       const b = before.get(r.id);
       const measured = !b.setupFault && b.status !== "ERROR" && b.status !== "TIMEOUT";
@@ -397,21 +548,6 @@ async function compareWithBase({ cwd, base, config, head, change, commits, out }
         else out.findings.push({ check: r.id, rule: "tests-dropped", path: "", message, fix: "Restore the tests, or add a commit line `Tests-Removed: <reason>`." });
       }
     }
-    if (!isFix || !tests.length) return;
-    for (const path of tests) {
-      mkdirSync(dirname(join(dir, path)), { recursive: true });
-      copyFileSync(join(cwd, path), join(dir, path));
-    }
-    let shown = false;
-    let unclear = false;
-    for (const r of need.filter((n) => n.kind === "test")) {
-      const after = await runCheck(checkOf(r.id), config, dir);
-      if (after.setupFault || after.status === "ERROR" || after.status === "TIMEOUT") unclear = true;
-      else if (after.status === "FAIL" && (!after.names || beyond(after.names, before.get(r.id).names || []).length)) shown = true;
-    }
-    if (shown) return;
-    if (unclear) out.warnings.push({ code: "fix-proof-unclear", message: "the changed tests could not run on the old code, so nothing shows they catch the fault" });
-    else out.findings.push({ check: "fix-proof", rule: "vacuous-fix", path: tests[0], message: "the changed tests also pass on the code before the fix", fix: "Write the test so that it fails without the fix." });
   });
 }
 
@@ -432,34 +568,42 @@ function sizeAndWiringWarnings(cwd, change) {
   const flows = join(cwd, ".github/workflows");
   const places = [".gitlab-ci.yml", ".pre-commit-config.yaml", "lefthook.yml", ".husky/pre-commit", ".husky/pre-push", "Makefile", "justfile", "package.json", ".claude/settings.json"];
   if (existsSync(flows)) places.push(...readdirSync(flows).map((n) => `.github/workflows/${n}`));
-  if (!places.some((p) => /gate\.mjs/.test(readIf(cwd, p)))) warnings.push({ code: "unwired", message: "no CI file or hook runs gate.mjs, so nothing runs it without being asked" });
+  const hooks = resolve(cwd, tryGit(cwd, ["rev-parse", "--git-path", "hooks"]) || ".git/hooks");
+  const local = ["pre-commit", "pre-push"].map((n) => join(hooks, n)).filter((f) => existsSync(f)).map((f) => readFileSync(f, "utf8"));
+  if (![...local, ...places.map((p) => readIf(cwd, p))].some((t) => /gate\.mjs/.test(t))) warnings.push({ code: "unwired", message: "no CI file or hook runs gate.mjs, so nothing runs it without being asked" });
   return warnings;
 }
 
 // --------------------------------------------------------------------- verdict
 
-export async function runGate({ cwd, base: named, advise = false }) {
+export async function runGate({ cwd: from, base: named, advise = false }) {
+  const cwd = topOf(from);
   const report = { verdict: "ERROR", reason: "", exit_code: EXIT.ERROR, head: null, base: null, base_ref: null, tree: null, dirty: null, rules_from: null, started_at: new Date().toISOString(), node: process.version, checks: [], findings: [], known_failures: [], warnings: [], diff: { files: 0, lines: 0 } };
   const finish = (verdict, reason, message) => Object.assign(report, { verdict, reason, exit_code: EXIT[verdict], ...(message ? { message } : {}) });
   try {
     const base = resolveBase(cwd, named);
-    const { config, from } = readRules(cwd, base);
+    const { config, from: source } = readRules(cwd, base, report.warnings);
     const change = readChange(cwd, base.commit);
     const tree = treeId(cwd, change.untracked);
-    const commits = git(cwd, ["log", "--no-merges", "--format=%s%x1f%b%x1e", `${base.commit}..HEAD`]).split("\x1e").map((c) => c.trim()).filter(Boolean).map((c) => ({ subject: c.split("\x1f")[0], body: c.split("\x1f")[1] || "" }));
+    const commits = git(cwd, ["log", "--no-merges", "--format=%H%x1f%s%x1f%b%x1e", `${base.commit}..HEAD`]).split("\x1e").map((c) => c.trim()).filter(Boolean).map((c) => c.split("\x1f")).map(([id, subject, body = ""]) => ({ id, subject, body }));
     Object.assign(report, {
-      head: git(cwd, ["rev-parse", "HEAD"]).trim(), base: base.commit, base_ref: base.ref, tree, rules_from: from,
+      head: git(cwd, ["rev-parse", "HEAD"]).trim(), base: base.commit, base_ref: base.ref, tree, rules_from: source,
       dirty: git(cwd, ["status", "--porcelain", "--", ":/", ...LEDGERS.map((l) => `:(exclude,top)${l}`)]).trim() !== "",
       diff: { files: change.files.length, lines: change.added.length },
     });
     if (config.retired.length) report.warnings.push({ code: "retired-setting", message: `delete these unused settings from gate.json: ${config.retired.join(", ")}` });
 
-    const rules = [...RULES, ...config.repoRules];
-    const now = scanLines(change.added, { rules, knownSafe: config.known_safe });
+    const secrets = RULES.filter((r) => r.kind === "secret");
+    const style = [...RULES.filter((r) => r.kind !== "secret"), ...config.repoRules];
+    const now = scanLines(change.added, { rules: secrets, knownSafe: config.known_safe });
+    const written = scanLines(change.fresh, { rules: style });
     const seen = new Set(now.findings.map((f) => f.safe_id));
-    const past = scanLines(change.history, { rules: RULES.filter((r) => r.kind === "secret"), knownSafe: config.known_safe }).findings.filter((f) => !seen.has(f.safe_id) && seen.add(f.safe_id));
-    report.findings.push(...now.findings, ...past);
-    report.warnings.push(...now.warnings, ...sizeAndWiringWarnings(cwd, change));
+    const past = scanLines(change.history, { rules: secrets, knownSafe: config.known_safe }).findings.filter((f) => !seen.has(f.safe_id) && seen.add(f.safe_id));
+    // A value this branch itself calls safe is let through in plain sight, for a person to agree to.
+    const claimed = (f) => config.claimedSafe.includes(f.safe_id);
+    for (const f of [...now.findings, ...past].filter(claimed)) report.warnings.push({ code: "known-safe-added", path: f.path, line: f.line, message: `this branch says ${f.safe_id} (${f.rule}) is harmless; a person must agree` });
+    report.findings.push(...[...now.findings, ...past].filter((f) => !claimed(f)), ...written.findings);
+    report.warnings.push(...written.warnings, ...sizeAndWiringWarnings(cwd, change));
 
     const head = [];
     for (const check of config.checks) head.push(await runCheck(check, config, cwd));
@@ -469,7 +613,8 @@ export async function runGate({ cwd, base: named, advise = false }) {
     }
     if (change.files.length) {
       const out = { findings: report.findings, warnings: report.warnings, known: report.known_failures };
-      await compareWithBase({ cwd, base, config, head, change, commits, out });
+      await compareWithBase({ cwd, base, config, head, commits, out });
+      await proveFixes({ cwd, base, config, change, commits, out });
     }
     for (const r of head) {
       if (r.status !== "FAIL") continue;
@@ -489,7 +634,7 @@ export async function runGate({ cwd, base: named, advise = false }) {
       if (!config.advisor) report.advice = "no advisor is set in gate.json";
       else {
         const ran = await runArgv(config.advisor, { cwd, input: JSON.stringify(report), timeoutMs: 600_000 });
-        report.advice = ran.code === 0 ? ran.stdout.trim() : `the advisor failed: ${ran.stderr.trim()}`;
+        report.advice = ran.code === 0 ? ran.stdout.trim() : `the advisor failed: ${errorLine(ran)}`;
       }
     }
     writeFileSync(lastRunPath(cwd), JSON.stringify(report));
@@ -497,6 +642,12 @@ export async function runGate({ cwd, base: named, advise = false }) {
     finish("ERROR", err.code && /^[a-z_]+$/.test(err.code) ? err.code : "gate_broke", err.message);
   }
   return report;
+}
+
+/** The line of a failed command's output that says what went wrong. */
+export function errorLine(ran) {
+  const lines = `${ran.stderr}\n${ran.stdout}`.split("\n").map((l) => l.trim()).filter(Boolean);
+  return lines.find((l) => /error|exception|not found|no such/i.test(l) && !/^at /.test(l)) || lines.at(-1) || `exit ${ran.code}`;
 }
 
 /** Kept inside .git, so it is never committed and never changes the tree it describes. */
@@ -520,14 +671,19 @@ function printReport(r) {
   console.log(summaryLine(r));
 }
 
-export function initGate({ cwd, force }) {
+export function initGate({ cwd: from, force }) {
+  const cwd = topOf(from);
   const dir = join(cwd, ".entropy");
   const dest = join(dir, "gate.json");
   if (existsSync(dest) && !force) throw bad("exists", "gate.json already exists; pass --force to overwrite");
   const config = discover(cwd);
   mkdirSync(dir, { recursive: true });
   writeFileSync(dest, `${JSON.stringify(config, null, 2)}\n`);
-  for (const name of ["gate.mjs", "rules.mjs", "review.mjs"]) if (resolve(HERE) !== resolve(dir)) copyFileSync(join(HERE, name), join(dir, name));
+  for (const name of ["gate.mjs", "rules.mjs", "review.mjs", "climb.mjs"]) if (resolve(HERE) !== resolve(dir)) copyFileSync(join(HERE, name), join(dir, name));
+  // Both ledgers only ever grow, so two branches can always be merged by keeping every line.
+  const attributes = readIf(cwd, ".gitattributes");
+  const lines = LEDGERS.map((l) => `${l} merge=union`).filter((l) => !attributes.split("\n").includes(l));
+  if (lines.length) writeFileSync(join(cwd, ".gitattributes"), `${attributes && !attributes.endsWith("\n") ? `${attributes}\n` : attributes}${lines.join("\n")}\n`);
   return config;
 }
 
@@ -560,7 +716,7 @@ export async function main(argv = process.argv.slice(2)) {
   if (args.cmd === "init") {
     const config = initGate(args);
     if (args.json) console.log(JSON.stringify(config, null, 2));
-    else console.log(`wrote ${CONFIG} with ${config.checks.length} check(s): ${config.checks.map((c) => c.argv.join(" ")).join("; ") || "none found, add one"}\nNext: commit .entropy/, then run "node .entropy/gate.mjs run" from CI and a pre-push hook.`);
+    else console.log(`wrote ${CONFIG} with ${config.checks.length} check(s): ${config.checks.map((c) => c.argv.join(" ")).join("; ") || "none found, add one"}\nNext: read .entropy/gate.json, commit it with .gitattributes, then run the gate from CI and a pre-push hook.`);
     return config.checks.length ? 0 : EXIT.ERROR;
   }
   if (args.cmd === "run") {
@@ -573,7 +729,7 @@ export async function main(argv = process.argv.slice(2)) {
   throw bad("bad_arguments", `unknown command: ${args.cmd}`);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   main().then(
     (code) => (process.exitCode = code),
     (err) => {

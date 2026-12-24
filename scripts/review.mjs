@@ -4,10 +4,11 @@
  *
  * `.entropy/review.jsonl` is append-only. State is always computed from it.
  */
+import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { git } from "./rules.mjs";
-import { EXIT, bad, lastRunPath, resolveBase, summaryLine, treeId } from "./gate.mjs";
+import { EXIT, bad, lastRunPath, resolveBase, summaryLine, topOf, treeId } from "./gate.mjs";
 
 const LEDGER = ".entropy/review.jsonl";
 const MAX_ROUNDS = 3;
@@ -18,6 +19,16 @@ const BLOCKS = new Set(["BLOCKER", "UNPROVEN-HIGH"]);
 const STATUS = ["fixed", "disproved", "accepted"];
 
 const text = (v, min = 1) => typeof v === "string" && v.trim().length >= min;
+const isAncestor = (cwd, a, b) => {
+  try {
+    git(cwd, ["merge-base", "--is-ancestor", "--end-of-options", a, b]);
+    return true;
+  } catch {
+    return false;
+  }
+};
+/** Names are taken on trust, but the plainest ways of approving your own work are refused. */
+const outsider = (by, author) => text(by, 2) && ![...author, "me", "myself", "self", "author", "the author"].includes(by.trim().toLowerCase());
 const same = (a, b) => a.class === b.class && a.path === b.path && a.claim.trim().toLowerCase() === b.claim.trim().toLowerCase();
 
 function load(cwd) {
@@ -38,22 +49,28 @@ function append(cwd, events) {
   appendFileSync(path, events.map((e) => `${JSON.stringify(e)}\n`).join(""));
 }
 
-/** The state of one change, folded from the ledger. */
+/**
+ * The state of one change, folded from the ledger. Every event names its round by a random
+ * token, so two reviews made side by side stay two reviews after a merge.
+ */
 export function fold(events, change) {
-  const rounds = [];
+  const rounds = new Map();
   const findings = new Map();
   for (const e of events.filter((x) => x.change === change)) {
-    if (e.type === "round") rounds.push({ ...e, verdict: null });
-    if (e.type === "verdict") rounds[e.round - 1].verdict = e.verdict;
-    if (e.type === "finding") findings.set(e.id, { ...e, answer: null });
-    if (e.type === "answer") findings.get(e.id).answer = e;
+    if (e.type === "round") rounds.set(e.round, { ...e, verdict: null });
+    else if (e.type === "verdict" && rounds.has(e.round)) rounds.get(e.round).verdict = e.verdict;
+    else if (e.type === "abandoned") rounds.delete(e.round);
+    else if (e.type === "finding") findings.set(e.id, { ...e, answer: null });
+    else if (e.type === "answer" && findings.has(e.id)) findings.get(e.id).answer = e;
   }
+  const order = [...rounds.values()].sort((a, b) => a.at.localeCompare(b.at));
   const all = [...findings.values()];
   const byClass = new Map();
   for (const f of all.filter((x) => x.origin !== "pre-existing")) byClass.set(f.class, new Set([...(byClass.get(f.class) || []), f.round]));
   return {
-    rounds, findings: all, last: rounds.at(-1) || null,
+    rounds: order, findings: all, last: order.at(-1) || null, unfinished: order.find((r) => !r.verdict) || null,
     open: all.filter((f) => !f.answer && f.origin !== "pre-existing" && f.severity !== "NOTE"),
+    older: all.filter((f) => f.origin === "pre-existing" && BLOCKS.has(f.severity)),
     premise: [...byClass].filter(([, r]) => r.size > 1).map(([c]) => c),
   };
 }
@@ -61,15 +78,22 @@ export function fold(events, change) {
 /** Finding classes met in two or more changes that no rule in gate.json covers yet. */
 export function promotable(events, ruleIds) {
   const changes = new Map();
+  const encoded = events.filter((e) => e.type === "encoded").map((e) => e.class);
   for (const e of events) if (e.type === "finding" && e.origin !== "pre-existing") changes.set(e.class, new Set([...(changes.get(e.class) || []), e.change]));
-  return [...changes].filter(([c, set]) => set.size > 1 && !ruleIds.includes(c)).map(([c]) => c);
+  return [...changes].filter(([c, set]) => set.size > 1 && !ruleIds.includes(c) && !encoded.includes(c)).map(([c]) => c);
 }
 
-function checkFinding(f, i, state) {
+const only = (object, keys, where) => {
+  for (const key of Object.keys(object)) if (!keys.includes(key)) throw bad("bad_record", `${where}: unknown key "${key}"`);
+};
+
+function checkFinding(cwd, f, i, state, base) {
   const where = `finding ${i + 1}`;
   const refuse = (why) => {
     throw bad("bad_record", `${where}: ${why}`);
   };
+  only(f, ["class", "severity", "origin", "path", "line", "claim", "proof"], where);
+  if (![undefined, "introduced", "pre-existing"].includes(f.origin)) refuse("origin must be introduced or pre-existing");
   if (!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(f.class || "")) refuse("class must be a short slug such as empty-input");
   if (!SEVERITY.includes(f.severity)) refuse(`severity must be one of ${SEVERITY.join(", ")}`);
   if (!text(f.path) || !text(f.claim, 10)) refuse("needs a path and a claim of what goes wrong");
@@ -78,60 +102,82 @@ function checkFinding(f, i, state) {
     const ran = text(p.command) && Number.isInteger(p.exit_code) && text(p.observed);
     if (!ran && !text(p.trace, 20)) refuse("a BLOCKER needs proof: {command, exit_code, observed}, or a code-path trace; otherwise use UNPROVEN-HIGH");
   }
-  const old = state.findings.find((x) => same(x, f));
-  if (old) refuse(`already raised as ${old.id}; do not repeat it`);
+  if (f.origin === "pre-existing") {
+    try {
+      git(cwd, ["cat-file", "-e", `${base.commit}:${f.path}`]);
+    } catch {
+      refuse(`${f.path} is not on the base, so this fault cannot be older than the change`);
+    }
+  }
+  // Raising an answered finding again is how a reviewer says the answer did not hold.
+  const old = state.findings.filter((x) => same(x, f)).at(-1);
+  if (old && !old.answer) refuse(`already raised as ${old.id} and still open`);
+  return old?.id;
 }
 
-function checkAnswer(cwd, a, state) {
+function checkAnswer(cwd, a, state, author) {
+  only(a, ["id", "status", "evidence", "by"], `answer ${a.id}`);
   const f = state.findings.find((x) => x.id === a.id);
   const refuse = (why) => {
     throw bad("bad_record", `answer ${a.id}: ${why}`);
   };
   if (!f) refuse("no such finding");
   if (!STATUS.includes(a.status)) refuse(`status must be one of ${STATUS.join(", ")}`);
-  if (!text(a.evidence, 7)) refuse("needs evidence");
+  if (!text(a.evidence, a.status === "fixed" ? 1 : 7)) refuse("needs evidence");
   if (a.status === "fixed") {
-    try {
-      git(cwd, ["merge-base", "--is-ancestor", "--end-of-options", a.evidence, "HEAD"]);
-    } catch {
-      refuse(`${a.evidence} is not a commit on this branch`);
-    }
-  } else if ((BLOCKS.has(f.severity) || a.status === "accepted") && !text(a.by)) {
-    refuse("needs `by`: the author cannot close this one alone");
+    if (!isAncestor(cwd, a.evidence, "HEAD")) refuse(`${a.evidence} is not a commit on this branch`);
+    if (isAncestor(cwd, a.evidence, state.rounds.find((r) => r.round === f.round).head)) refuse(`${a.evidence} was made before this finding, so it cannot be the fix`);
+  } else if ((BLOCKS.has(f.severity) || a.status === "accepted") && !outsider(a.by, author)) {
+    refuse("needs `by`, someone other than the author");
   }
 }
 
-function checkBody(body, lastRun, tree) {
+function checkBody(raw, lastRun, tree, base) {
+  const body = raw.replace(/\r\n/g, "\n");
   const problems = [];
   const sections = new Map(body.split(/^## /m).slice(1).map((s) => [s.split("\n")[0].trim(), s.split("\n").slice(1).join("\n").replace(/<!--[\s\S]*?-->/g, "").trim()]));
   for (const name of ["Why", "What changed", "Decisions", "Verification"]) if (!sections.get(name)) problems.push(`the "${name}" section is missing or empty`);
-  if (body.split("\n").length > MAX_BODY_LINES) problems.push(`longer than ${MAX_BODY_LINES} lines`);
-  const line = (sections.get("Verification") || "").split("\n").find((l) => l.includes("gate: "));
-  if (!line || !line.includes("gate: PASS") || !line.includes(`tree=${tree.slice(0, 12)}`)) {
+  if (body.trim().split("\n").length > MAX_BODY_LINES) problems.push(`longer than ${MAX_BODY_LINES} lines`);
+  const proof = (sections.get("Verification") || "").split("\n").filter((l) => l.trim());
+  const line = proof.find((l) => l.includes("gate: "));
+  if (line && !proof.some((l) => l !== line && !/^`{3}/.test(l.trim()))) problems.push("Verification also needs real use: what you ran and what it showed, or NOT RUN and why");
+  if (!line || !line.includes("gate: PASS") || !line.includes(`tree=${tree.slice(0, 12)}`) || !line.includes(`@${base.commit.slice(0, 7)} `)) {
     problems.push(`Verification must hold the gate's last line for this exact tree:\n    ${lastRun ? summaryLine(lastRun) : "(run the gate first)"}`);
   }
-  const rows = (sections.get("Decisions") || "").split("\n").filter((l) => l.startsWith("|")).slice(2).map((l) => l.split("|").slice(1, -1).map((c) => c.trim()));
-  for (const row of rows) if (row.length < 3 || !row[2]) problems.push(`nobody has answered: ${row[0]}`);
+  const decisions = (sections.get("Decisions") || "").split("\n").map((l) => l.trim()).filter(Boolean);
+  if (decisions.length && !/^none\.?$/i.test(decisions.join(" "))) {
+    // Outer pipes are optional in Markdown, and a pipe inside a cell is written \\|.
+    const cells = (l) => l.replace(/^\||(?<!\\)\|$/g, "").split(/(?<!\\)\|/).map((c) => c.trim());
+    const [header, rule, ...rows] = decisions;
+    if (!rule || !/^[\s|:-]+$/.test(rule) || !rule.includes("-") || cells(header).length < 3) problems.push('Decisions is not a table of question, proposed and answer, nor the word "None"');
+    else for (const row of rows) if (cells(row).length < 3 || !cells(row)[2]) problems.push(`nobody has answered: ${cells(row)[0]}`);
+  }
   return problems;
 }
 
 export async function reviewMain(args) {
-  const { cwd } = args;
+  const cwd = topOf(args.cwd);
   const events = load(cwd);
   const branch = git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]).trim();
-  const change = branch === "HEAD" ? process.env.GITHUB_HEAD_REF || "" : branch;
-  if (!change) throw bad("no_branch", "a review belongs to a branch; check one out first");
+  const name = branch === "HEAD" ? process.env.GITHUB_HEAD_REF || "" : branch;
+  if (!name) throw bad("no_branch", "a review belongs to a branch; check one out first");
+  const base = resolveBase(cwd, args.base);
+  // The author time of the first commit tells two branches of the same name apart, and survives a rebase.
+  const born = git(cwd, ["log", "--reverse", "--no-merges", "--format=%at", `${base.commit}..HEAD`]).split("\n")[0] || "0";
+  const change = `${name}@${born}`;
+  const author = git(cwd, ["log", "-1", "--format=%an%n%ae"]).trim().toLowerCase().split("\n");
   const head = git(cwd, ["rev-parse", "HEAD"]).trim();
   const tree = treeId(cwd);
+  const readInput = (path) => readFileSync(path === "-" ? 0 : path, "utf8");
   const lastRun = existsSync(lastRunPath(cwd)) ? JSON.parse(readFileSync(lastRunPath(cwd), "utf8")) : null;
   let state = fold(events, change);
 
   const say = (verdict, reason, lines = []) => {
     for (const line of lines) console.log(`  ${line}`);
-    console.log(`review: ${verdict} (${reason}) change=${change} round=${state.rounds.length} head=${head.slice(0, 12)} tree=${tree.slice(0, 12)}`);
+    console.log(`review: ${reason === "round_started" ? "OPEN" : verdict} (${reason}) change=${change} round=${state.rounds.length} head=${head.slice(0, 12)} tree=${tree.slice(0, 12)}`);
     return EXIT[verdict];
   };
-  const list = (findings) => findings.map((f) => `${f.id} ${f.severity} [${f.class}] ${f.path}${f.line ? `:${f.line}` : ""} ${f.claim}`);
+  const list = (findings) => findings.map((f) => `${f.id} ${f.severity} [${f.class}] ${f.path}${f.line ? `:${f.line}` : ""} ${f.claim}${f.reopens ? ` (reopens ${f.reopens})` : ""}`);
   const hints = () => {
     const config = join(cwd, ".entropy/gate.json");
     const ids = existsSync(config) ? (JSON.parse(readFileSync(config, "utf8")).rules || []).map((r) => r.id) : [];
@@ -142,60 +188,74 @@ export async function reviewMain(args) {
   };
 
   if (args.start) {
-    if (state.last && !state.last.verdict) return say("ERROR", "round_open", ["Record the open round first."]);
+    if (git(cwd, ["status", "--porcelain", "--", ":/", `:(exclude,top)${LEDGER}`]).trim()) return say("ERROR", "uncommitted", ["There is uncommitted work. Commit first: a review reads commits, so the rest would go unread."]);
+    if (state.unfinished?.tree === tree) return say("ERROR", "round_open", ["Record the open round first."]);
     if (state.open.length) return say("FAIL", "open_findings", ["Answer these before another round:", ...list(state.open)]);
-    if (!lastRun || lastRun.verdict !== "PASS" || lastRun.tree !== tree) return say("ERROR", "gate_stale", ["No passing gate run covers this exact tree. Run the gate, then start."]);
-    const round = state.rounds.length + 1;
+    if (!lastRun || lastRun.verdict !== "PASS" || lastRun.tree !== tree || lastRun.base !== base.commit) return say("ERROR", "gate_stale", [`No passing gate run covers this exact tree against ${base.ref}. Run the gate, then start.`]);
+    // Code landed while a round was open. That round is dropped, and this one reads what it should have.
+    const dropped = state.unfinished;
+    const kept = state.rounds.filter((r) => r !== dropped);
+    const number = kept.length + 1;
     const bar = args.bar || state.last?.bar;
     if (!text(bar, 20)) return say("ERROR", "no_bar", ['Say what would block this change: --bar "Blocks: ..."']);
-    if (round > MAX_ROUNDS && !text(args.owner, 5)) {
+    if (number > MAX_ROUNDS && !text(args.owner, 5)) {
       return say("FAIL", "round_limit", [`${MAX_ROUNDS} rounds did not settle this, so the approach is probably wrong.`, 'Ask the owner: one more round, accept as it is, or rethink. Pass their exact words with --owner "...".']);
     }
-    const from = state.last ? state.last.head : resolveBase(cwd, args.base).commit;
-    append(cwd, [{ type: "round", change, round, head, tree, from, bar, ...(args.owner ? { owner: args.owner } : {}), at: new Date().toISOString() }]);
+    const from = kept.length ? kept.at(-1).head : base.commit;
+    const round = randomBytes(2).toString("hex");
+    append(cwd, [...(dropped ? [{ type: "abandoned", change, round: dropped.round }] : []), { type: "round", change, round, head, tree, from, base: base.commit, bar, ...(args.owner ? { owner: args.owner } : {}), at: new Date().toISOString() }]);
     state = fold(load(cwd), change);
     return say("PASS", "round_started", [
-      `round ${round}. Bar: ${bar}`,
-      `Read ${from.slice(0, 7)}..${head.slice(0, 7)}${round > 1 ? " only; earlier code was already reviewed" : ""}: git diff ${from.slice(0, 7)}..${head.slice(0, 7)}`,
-      ...(state.findings.length ? ["Already raised, do not repeat:", ...list(state.findings)] : []),
+      `round ${number}. Bar: ${bar}`,
+      `Read ${from.slice(0, 7)}..${head.slice(0, 7)}${number > 1 ? " only; earlier code was already reviewed" : ""}: git diff ${from.slice(0, 7)}..${head.slice(0, 7)}`,
+      ...(state.findings.length ? ["Check that each answer holds. If one does not, raise the same finding again:", ...state.findings.map((f) => `${f.id} ${f.answer ? `${f.answer.status} (${f.answer.evidence})` : "not blocking"}: [${f.class}] ${f.path} ${f.claim}`)] : []),
       ...hints(),
     ]);
   }
 
   if (args.record) {
-    const input = JSON.parse(readFileSync(args.record === "-" ? 0 : args.record, "utf8"));
+    const input = JSON.parse(readInput(args.record));
+    only(input, ["verdict", "by", "checked", "findings", "answers", "encoded"], "record");
     const findings = input.findings || [];
     const out = [];
     for (const a of input.answers || []) {
-      checkAnswer(cwd, a, state);
+      checkAnswer(cwd, a, state, author);
       out.push({ type: "answer", change, id: a.id, status: a.status, evidence: a.evidence, ...(a.by ? { by: a.by } : {}), head });
     }
     if (input.verdict || findings.length) {
-      if (!state.last || state.last.verdict) throw bad("no_round", "start a round before recording findings");
-      if (state.last.tree !== tree) throw bad("stale_review", "the code changed after this round started");
+      const round = state.unfinished;
+      if (!round) throw bad("no_round", "start a round before recording a verdict");
+      if (round.tree !== tree) throw bad("stale_review", "the tree changed after this round started. If you saved the findings file inside the repository, move it out or pipe it in with --record -. Otherwise run the gate and start again");
       if (!["APPROVE", "CHANGES"].includes(input.verdict)) throw bad("bad_record", "verdict must be APPROVE or CHANGES");
-      findings.forEach((f, i) => checkFinding(f, i, state));
+      if (!outsider(input.by, author)) throw bad("bad_record", "a verdict needs `by`: who reviewed, and not the author of the change");
+      if (!text(input.checked, 20)) throw bad("bad_record", "a verdict needs `checked`: what was read and what was run");
+      if (input.verdict === "CHANGES" && !findings.length) throw bad("bad_record", "CHANGES needs findings that say what must change");
+      const reopens = findings.map((f, i) => checkFinding(cwd, f, i, state, base));
       if (findings.filter((f) => f.severity === "NOTE").length > MAX_NOTES) throw bad("bad_record", `at most ${MAX_NOTES} NOTEs; keep the ones that matter`);
       const blocking = findings.filter((f) => f.origin !== "pre-existing" && BLOCKS.has(f.severity));
       if (input.verdict === "APPROVE" && blocking.length) throw bad("bad_record", "cannot APPROVE with a BLOCKER or UNPROVEN-HIGH open");
-      const round = state.rounds.length;
-      findings.forEach((f, i) => out.push({ type: "finding", change, round, id: `r${round}-${i + 1}`, class: f.class, severity: f.severity, origin: f.origin || "introduced", path: f.path, line: f.line, claim: f.claim, proof: f.proof }));
-      out.push({ type: "verdict", change, round, verdict: input.verdict });
+      findings.forEach((f, i) => out.push({ type: "finding", change, round: round.round, id: `${round.round}-${i + 1}`, class: f.class, severity: f.severity, origin: f.origin || "introduced", path: f.path, line: f.line, claim: f.claim, proof: f.proof, reopens: reopens[i] }));
+      out.push({ type: "verdict", change, round: round.round, verdict: input.verdict, by: input.by, checked: input.checked, at: new Date().toISOString() });
+    }
+    for (const e of input.encoded || []) {
+      if (!text(e.class) || !text(e.held_by) || !existsSync(join(cwd, e.held_by))) throw bad("bad_record", "encoded needs a class and `held_by`: the file that now prevents it");
+      out.push({ type: "encoded", class: e.class, held_by: e.held_by });
     }
     if (!out.length) throw bad("bad_record", "nothing to record");
     append(cwd, out);
     state = fold(load(cwd), change);
   }
 
-  const { last, open } = state;
+  const { last, open, unfinished } = state;
+  const older = state.older.length ? ["Older than this change, so it does not block. Someone should still know:", ...list(state.older)] : [];
   if (!last) return say("ERROR", "not_reviewed", ["No review covers this change. Silence is not approval."]);
-  if (!last.verdict) return say("ERROR", "round_open", hints());
-  if (open.length) return say("FAIL", "open_findings", [...list(open), ...hints()]);
+  if (open.length) return say("FAIL", "open_findings", [...list(open), ...older, ...hints()]);
+  if (unfinished) return say("ERROR", "round_open", ["A round was started and no verdict recorded.", ...hints()]);
   if (last.tree !== tree) return say("ERROR", "stale_review", [`The last round covered ${last.head.slice(0, 7)}; the code has changed since. Run the gate and start another round.`, ...hints()]);
-  if (last.verdict !== "APPROVE" && !args.record) return say("FAIL", "changes_requested", ["Every finding is answered. Start another round to have the answers checked."]);
+  if (last.verdict !== "APPROVE") return say("FAIL", "changes_requested", ["Every finding is answered. Start another round to have the answers checked.", ...older, ...hints()]);
   if (args.body) {
-    const problems = checkBody(readFileSync(args.body, "utf8"), lastRun, tree);
+    const problems = checkBody(readInput(args.body), lastRun, tree, base);
     if (problems.length) return say("FAIL", "pr_body", problems);
   }
-  return say("PASS", last.verdict === "APPROVE" ? "approved" : "answered", hints());
+  return say("PASS", "approved", [...older, ...hints()]);
 }
