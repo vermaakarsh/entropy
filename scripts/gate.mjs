@@ -629,6 +629,14 @@ export function parseExamined(parser, result, root, check) {
   return { examined: 0, skipped: 0, ineffective: true };
 }
 
+export function stableFailureMessage(ran) {
+  const text = `${ran.stdout || ""}\n${ran.stderr || ""}`;
+  const failed = [...text.matchAll(/^\s*not ok \d+ - (.+)$/gm)].map((m) => m[1].trim());
+  if (failed.length) return `failed: ${failed.join(", ")}`;
+  const trimmed = text.replace(/(?:\/|[A-Za-z]:\\)[^\s'"]+/g, "<path>").replace(/\s+/g, " ").trim();
+  return trimmed.slice(0, 200) || `exit ${ran.code}`;
+}
+
 export function fingerprintFinding(finding) {
   const norm = [
     finding.check || "",
@@ -880,7 +888,7 @@ async function runChecksOnTree(cwd, config) {
         check: check.id,
         path: "",
         code: `exit-${ran.code}`,
-        message: (ran.stderr || ran.stdout || "check failed").slice(0, 400),
+        message: stableFailureMessage(ran),
       });
     }
     for (const f of findings) f.check = f.check || check.id;
