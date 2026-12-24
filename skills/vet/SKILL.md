@@ -1,47 +1,58 @@
 ---
 name: vet
-description: Review a changeset only after Layer 0. Sequential spec-fit, then structural Code Judo, with empirical proof for blockers. Use when examining a diff or drafting a short pull-request body.
+description: Review a pull request in rounds that converge. Layer 0 gate first, then a written bar, proof-backed findings, an answer for each, and a re-read of only the new diff, stopping for the owner after three. Use when examining a changeset, answering review comments, or drafting the PR body.
 license: MIT
 ---
 
 # Vet
 
-Single job: review a diff. Do not edit the tree during review.
+Single job: take a diff from open to ready. The reviewer never edits the tree.
 
 ## Layer 0 first
 
-Run the consumer repo Layer 0 gate (`scripts/gate.mjs` or the repo's committed equivalent).
-If the result is red, error, or inconclusive, stop. Do not spend review effort on a broken or unmeasured tree.
-Quota-limited external reviewer bots are advisory. They never block a merge.
+Run `node .entropy/gate.mjs run` (in this repo, `scripts/gate.mjs`). It finds the base itself.
 
-## Sequential two-axis review
+| Exit | Meaning | Do |
+| --- | --- | --- |
+| 0 | PASS for this exact tree | Review. Mention any known failures it lists |
+| 1 | FAIL | Fix first. Spend no review effort on it |
+| 2 | could not decide | If the gate is red, error, or inconclusive, stop and repair the check |
+| 3 | base already red, cannot compare | Repair the base, or ask the owner |
 
-Default is sequential. Parallel axes are opt-in.
+Do not repeat what the gate decides. Oversized files are `WARN`, not a finding.
 
-1. **Spec & Behavior Fit.** Does the diff do what was asked? Are failure modes handled? Are tests behavioral?
-2. **Standards & Structural Code Judo.** Is there a simpler reframing that deletes branches? Any quick-fix bandaid hiding a root cause?
+## A round
 
-## Proof filter
+1. **Bar.** `gate.mjs review --start --bar "Blocks: ..."`. Two lines on what would block *this*
+   change. Contrived cases and faults already on the base do not.
+2. **Read** in a fresh context that has not seen the author's reasoning, read-only. Read the
+   callers, not only the diff. Two axes, sequential:
+   - **Spec & Behavior Fit.** Does it do what was asked? Failure, retry and repeat cases? Could each test fail?
+   - **Standards & Structural Code Judo.** Is there a reframing that deletes branches? A quick fix hiding a root cause?
+3. **Record** with `gate.mjs review --record <file>`, in the format of
+   [references/proof-types.md](references/proof-types.md). Raise the class of fault with every
+   place it occurs, not one line. Zero findings is a valid result.
+   `BLOCKER` needs proof. A serious risk without it is `UNPROVEN-HIGH`, never buried in `NOTE`.
+   Then `SHOULD-FIX`, and at most three `NOTE`s. Drop style nits.
+4. **Answer every finding:** `fixed` with the commit, `disproved` with evidence, or `accepted`
+   by a named person. The author cannot dismiss a blocker alone.
+5. **Again.** Run the gate, start the next round. It lists only the new diff and what not to repeat.
 
-Severity:
+## When to stop
 
-- `BLOCKER` — needs a failing check, a reproducing command, or an exact invariant trace
-- `UNPROVEN-HIGH` — a real race, auth gap, or invariant bug that lacks a quick failing test; still reported, never buried in `NOTE`
-- `SHOULD-FIX` — meaningful simplification, missing behavioral test, or boundary leak
-- `NOTE` — at most 3; never blocks
+- `gate.mjs review` exits 0: this tree is approved. Any later commit makes that stale.
+- **PREMISE:** a class came back in a later round. Stop patching cases. Reverse the default or
+  replace the part.
+- **round_limit:** after three rounds the approach is probably wrong. Ask the owner: one more
+  round, accept as it is, or rethink. Pass on their exact words, never a guess.
+- **PROMOTE:** a class was found in two changes. Leave a handoff note for `prune`. Do not load `prune` in this turn.
 
-Unverified style nits are dropped.
-Hand-written source that grows past 1,000 lines is `WARN`. Ignore lockfiles, snapshots, generated files, and fixtures.
+## Pull request text
 
-## Output
-
-Use [references/proof-types.md](references/proof-types.md) and [references/pr-body.md](references/pr-body.md).
-Consumer branch rules own merging. This skill does not merge.
-
-If the same review comment class appears `>= 2` times, emit a handoff note for `prune`. Do not load `prune` in this turn.
+Fill [references/pr-body.md](references/pr-body.md), then `gate.mjs review --body <file>` checks it.
+For a design others must understand, follow one real example through each step, naming the file at each.
 
 ## Anti-jobs
 
-- No silent code edits during review.
-- No merge decision.
-- No unverified style nits.
+- No silent code edits during review, and no merge decision. Branch rules own merging.
+- No approval from silence, from a quota-limited bot, or for a different commit.

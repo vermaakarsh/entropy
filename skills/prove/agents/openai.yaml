@@ -1,5 +1,5 @@
 interface:
   display_name: "Prove"
-  short_description: "Falsifiable checks, TDD, diagnosis"
+  short_description: "Real-use checks, TDD, diagnosis, measured gains"
 policy:
   allow_implicit_invocation: true

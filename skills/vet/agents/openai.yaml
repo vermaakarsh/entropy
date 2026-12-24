@@ -1,5 +1,5 @@
 interface:
   display_name: "Vet"
-  short_description: "Layer 0-first pull-request review"
+  short_description: "Pull-request review in rounds that converge"
 policy:
   allow_implicit_invocation: true

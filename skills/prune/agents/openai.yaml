@@ -1,5 +1,5 @@
 interface:
   display_name: "Prune"
-  short_description: "User-requested subtraction and rule encoding"
+  short_description: "User-requested subtraction; repeats become checks"
 policy:
   allow_implicit_invocation: false

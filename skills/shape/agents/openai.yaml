@@ -1,5 +1,5 @@
 interface:
   display_name: "Shape"
-  short_description: "Module boundaries, domain models, prototypes"
+  short_description: "Questions first, then types, states and seams"
 policy:
   allow_implicit_invocation: true

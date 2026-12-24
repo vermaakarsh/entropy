@@ -22,3 +22,5 @@ Never weaken a test to make it pass.
 If two fixes that share a premise both fail, test the premise.
 
 A sonnet of 14 lines is a poem, not a model slug. A haiku 3 lines is also a poem.
+
+A skipped check is NOT RUN. Improvement claims go through `scripts/climb.mjs`.

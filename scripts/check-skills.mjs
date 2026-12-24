@@ -7,7 +7,6 @@
  *   node scripts/check-skills.mjs --negative <dir>
  *   node scripts/check-skills.mjs --classify <files...>
  */
-import { createHash } from "node:crypto";
 import {
   existsSync,
   readdirSync,
@@ -29,69 +28,21 @@ export const BUDGETS = {
   prBodyMaxLines: 39,
   descriptionMaxChars: 1024,
   jaccardMax: 0.3,
+  // The whole surface. Adding one means merging or removing another in the same change.
+  skillsMax: 4,
+  scriptsMax: 6,
 };
 
 const STANDARD_KEYS = new Set(["name", "description", "license"]);
 const PRUNE_ONLY_KEY = "disable-model-invocation";
 
+const NEVER = [/fixed because it compiles/i, /safe to skip tests/i, /may declare fixed if it compiles/i];
+// Phrases a skill cannot lose without changing its job. They show the words are there, not that they work.
 const CONTRACTS = {
-  shape: {
-    require: [
-      /deep modules/i,
-      /illegal states unrepresentable/i,
-      /throwaway prototype/i,
-      /Anti-jobs/,
-      /Do not implement the full feature/,
-      /verification or falsification/,
-    ],
-    forbid: [/fixed because it compiles/i, /safe to skip tests/i],
-  },
-  prove: {
-    require: [
-      /\bVERIFIED\b/,
-      /\bNOT VERIFIED\b/,
-      /\bINCONCLUSIVE\b/,
-      /implementation-coupled/,
-      /tautological/,
-      /mock drift/,
-      /vacuously true/,
-      /Attack the Premise/,
-      /Never weaken a test/,
-    ],
-    forbid: [
-      /fixed because it compiles/i,
-      /may declare fixed if it compiles/i,
-      /safe to skip tests/i,
-    ],
-  },
-  vet: {
-    require: [
-      /Layer 0/,
-      /red, error, or inconclusive/,
-      /UNPROVEN-HIGH/,
-      /SHOULD-FIX/,
-      /\bNOTE\b/,
-      /BLOCKER/,
-      /sequential/i,
-      /Code Judo/,
-      /WARN/,
-      /handoff note for `prune`/,
-      /Do not load `prune`/,
-      /No silent code edits/,
-    ],
-    forbid: [/fixed because it compiles/i, /safe to skip tests/i],
-  },
-  prune: {
-    require: [
-      /explicit user request/i,
-      /explicitly requested/,
-      /Never delete an operational or security guardrail/,
-      /failing-then-passing fixture/,
-      /< 5%/,
-      /disable-model-invocation: true/,
-    ],
-    forbid: [/fixed because it compiles/i, /safe to skip tests/i],
-  },
+  shape: [/recommended answer/, /Write no production code until the answers arrive/, /deep modules/i, /illegal states unrepresentable/i, /throwaway prototype/i, /Do not implement the full feature/, /verification or falsification/],
+  prove: [/\bVERIFIED\b/, /\bNOT VERIFIED\b/, /\bINCONCLUSIVE\b/, /NOT RUN/, /implementation-coupled/, /tautological/, /mock drift/, /vacuously true/, /Attack the Premise/, /Never weaken a test/, /climb\.mjs/],
+  vet: [/Layer 0/, /red, error, or inconclusive/, /UNPROVEN-HIGH/, /SHOULD-FIX/, /\bNOTE\b/, /BLOCKER/, /sequential/i, /Code Judo/, /WARN/, /after three rounds/, /handoff note for `prune`/, /Do not load `prune`/, /No silent code edits/],
+  prune: [/explicit user request/i, /explicitly requested/, /Never delete an operational or security guardrail/, /failing-then-passing fixture/, /< 5%/, /disable-model-invocation: true/],
 };
 
 export function parseArgs(argv) {
@@ -280,14 +231,32 @@ function readOpenai(skillDir) {
   return { path, missing: false, data };
 }
 
+/** Every canon rule names what holds it, and each name must exist: a script, or a code a script reports. */
+export function checkHeldBy(canon, root, scripts) {
+  const failures = [];
+  const source = scripts.map((n) => readFileSync(join(root, "scripts", n), "utf8")).join("\n");
+  for (const rule of canon.split("\n").filter((l) => /^\d+\. /.test(l))) {
+    const label = rule.slice(0, 50);
+    const holder = /Held by: (.+)$/.exec(rule)?.[1];
+    const names = [...(holder || "").matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+    if (!holder || (!names.length && holder.trim() !== "judgement")) failures.push(`CANON.md: "${label}..." does not say what holds it`);
+    for (const name of names) {
+      if (!scripts.includes(name) && !source.includes(`"${name}"`)) failures.push(`CANON.md: "${label}..." names \`${name}\`, which no script has`);
+    }
+  }
+  return failures;
+}
+
 export function checkSkillTree(root, options = {}) {
   const failures = [];
-  const notes = [];
   const skillsRoot = join(root, "skills");
   const denylist = options.denylist || loadDenylist(root);
   const skillDirs = listSkillDirs(skillsRoot);
 
   if (skillDirs.length === 0) failures.push("no skills found under skills/");
+  if (skillDirs.length > BUDGETS.skillsMax) failures.push(`surface: ${skillDirs.length} skills exceeds ${BUDGETS.skillsMax}; merge or remove one`);
+  const scripts = existsSync(join(root, "scripts")) ? readdirSync(join(root, "scripts")).filter((n) => n.endsWith(".mjs")) : [];
+  if (scripts.length > BUDGETS.scriptsMax) failures.push(`surface: ${scripts.length} scripts exceeds ${BUDGETS.scriptsMax}; merge or remove one`);
 
   const descriptions = [];
 
@@ -380,17 +349,8 @@ export function checkSkillTree(root, options = {}) {
     }
 
     const contract = CONTRACTS[name];
-    if (contract) {
-      const haystack = raw;
-      for (const re of contract.require) {
-        if (!re.test(haystack)) failures.push(`${rel}: missing contract ${re}`);
-      }
-      for (const re of contract.forbid) {
-        if (re.test(haystack)) failures.push(`${rel}: forbidden phrase ${re}`);
-      }
-    } else if (!options.allowUnknownSkills) {
-      // Negative-control trees may use prove/shape names; unknown names skip contracts.
-    }
+    for (const re of contract || []) if (!re.test(raw)) failures.push(`${rel}: missing contract ${re}`);
+    for (const re of NEVER) if (re.test(raw)) failures.push(`${rel}: forbidden phrase ${re}`);
 
     for (const file of walkFiles(skillDir)) {
       if (!/\.(md|yaml|yml|txt)$/.test(file)) continue;
@@ -426,6 +386,7 @@ export function checkSkillTree(root, options = {}) {
     if (lines > BUDGETS.canonMaxLines) {
       failures.push(`CANON.md: ${lines} lines exceeds ${BUDGETS.canonMaxLines}`);
     }
+    if (scripts.length) failures.push(...checkHeldBy(readFileSync(canon, "utf8"), root, scripts));
   } else if (!options.allowMissingCanon) {
     failures.push("CANON.md missing");
   }
@@ -443,7 +404,7 @@ export function checkSkillTree(root, options = {}) {
     "README.md",
     "CANON.md",
     "SCOPE.md",
-    "climb",
+    "SOURCES.md",
     ".out-of-scope",
   ];
   for (const entry of scanRoots) {
@@ -460,24 +421,12 @@ export function checkSkillTree(root, options = {}) {
     }
   }
 
-  return { ok: failures.length === 0, failures, notes, skillCount: skillDirs.length };
+  return { ok: failures.length === 0, failures, skillCount: skillDirs.length };
 }
 
-const G_PREFIXES = [
-  "scripts/",
-  ".github/",
-  ".entropy/",
-  "evals/",
-  "test/",
-  "climb/",
-];
-const G_EXACT = new Set([
-  "SCOPE.md",
-  "CODEOWNERS",
-  "package.json",
-  "CANON.md",
-  "scripts/denylist.json",
-]);
+// Only these exact files may merge without a person. Text that instructs an agent, or
+// records a decision, is not "just docs", so everything else is class G.
+const D_EXACT = new Set(["README.md", "SOURCES.md"]);
 const M_EXACT = new Set(["LICENSE", ".gitignore", ".gitattributes"]);
 
 export function linkedDocsFromSkills(root) {
@@ -497,13 +446,9 @@ export function linkedDocsFromSkills(root) {
 
 export function classifyPath(filePath, { linkedDocs = new Set() } = {}) {
   const p = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
-  if (p.startsWith("skills/")) return "B";
-  if (G_EXACT.has(p)) return "G";
-  if (G_PREFIXES.some((pre) => p === pre.slice(0, -1) || p.startsWith(pre))) return "G";
-  if (linkedDocs.has(p)) return "B";
-  if (M_EXACT.has(p) || p.startsWith(".claude-plugin/")) return "M";
-  if (p.endsWith(".md") && !p.startsWith("skills/")) return "D";
-  return "G";
+  if (p.startsWith("skills/") || linkedDocs.has(p)) return "B";
+  if (M_EXACT.has(p)) return "M";
+  return D_EXACT.has(p) ? "D" : "G";
 }
 
 export function classifyFiles(files, root) {
@@ -524,11 +469,12 @@ export function runNegativeSuite(negativeRoot, denylist) {
     const expectPass = existsSync(join(dir, "EXPECT_PASS"));
     const report = checkSkillTree(dir, {
       denylist,
-      allowUnknownSkills: true,
       allowMissingCanon: existsSync(join(dir, "CANON.md")) ? false : true,
     });
     const passed = report.ok;
-    const ok = expectPass ? passed : !passed;
+    // Failing is not enough: it must fail for the fault that was planted.
+    const reason = expectPass ? null : readFileSync(join(dir, "EXPECT_FAIL"), "utf8").trim();
+    const ok = expectPass ? passed : report.failures.some((f) => f.includes(reason));
     results.push({
       name: entry.name,
       expect: expectPass ? "pass" : "fail",
@@ -590,7 +536,3 @@ export function main(argv = process.argv.slice(2)) {
 
 const isDirect = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isDirect) process.exit(main());
-
-export function fingerprintText(text) {
-  return createHash("sha256").update(text).digest("hex");
-}
