@@ -10,7 +10,8 @@ Single job: agree the goal, then decide structure, before production code exists
 
 ## 1. Look first
 
-Read the code, its docs and past decisions, including any product, design or security notes.
+If the work is small, easy to undo and touches nothing in the list below, say so in a line and
+go build it. Otherwise read the code, its docs and past decisions, including any product, design or security notes.
 Never ask what the repository, a command or a quick throwaway prototype can answer.
 
 ## 2. Ask, then wait
@@ -25,8 +26,8 @@ Ask only what the owner alone can decide:
 - Does it add a dependency, a service or a stored format?
 - Is it hard to undo, or does it conflict with an earlier decision?
 
-Write no production code until the answers arrive. If nobody can answer, take your
-recommendations and list each one as an open decision in the pull request, where the owner
+Write no production code until the answers arrive. Only when you were told that nobody will
+answer, take your recommendations and list each one as an open decision in the pull request, where the owner
 accepts or rejects it before merge. Never record an answer nobody gave.
 
 ## 3. Shape

@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 jobs:
-  # The gate runs on our own changes in the mode the README recommends to others:
-  # judged by the target branch's rules, with the whole branch scanned.
+  # A change to the gate must pass both gates: the target branch's copy, which this branch
+  # cannot edit, and its own.
   gate:
     runs-on: ubuntu-latest
     steps:
@@ -29,7 +29,14 @@ jobs:
         with:
           toolchain: stable
           components: clippy, rustfmt
-      - name: Tests, secrets, suppressions, dropped tests, unproven fixes
+      - name: Judge with the target branch's gate
+        env:
+          TARGET: ${{ github.base_ref || 'main' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/judge"
+          git archive "origin/$TARGET" scripts | tar -x -C "$RUNNER_TEMP/judge"
+          node "$RUNNER_TEMP/judge/scripts/gate.mjs" run --base "origin/$TARGET"
+      - name: Judge with this branch's gate
         env:
           TARGET: ${{ github.base_ref || 'main' }}
         run: node scripts/gate.mjs run --base "origin/$TARGET"

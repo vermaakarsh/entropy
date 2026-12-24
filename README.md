@@ -31,16 +31,28 @@ flowchart LR
 
 ```bash
 # In your project, with this repo cloned beside it:
-node ../entropy/scripts/gate.mjs init    # writes .entropy/gate.json and copies the gate there
-git add .entropy && git commit -m "Add the gate"
+node ../entropy/scripts/gate.mjs init    # writes .entropy/ and two lines in .gitattributes
+git add .entropy .gitattributes && git commit -m "Add the gate"
 node .entropy/gate.mjs run
 ```
 
 Read `gate.json` once: `init` guesses the checks from committed files. Copy the four `skills/`
-folders to where your agent looks for skills. Then run the gate from CI and a pre-push hook; until
-something runs it unasked, it warns `unwired`. In CI, fetch full history (`fetch-depth: 0`) and make
-the check required on your host. A file in a repository cannot do that for you.
+folders to where your agent looks for skills. Until CI or a hook runs the gate, it warns `unwired`.
 
+Once that has landed, run the **target branch's** copy in CI, so that a branch cannot replace its own judge:
+
+```yaml
+- uses: actions/checkout@v4   # pin this to a commit
+  with: { fetch-depth: 0, ref: "${{ github.event.pull_request.head.sha }}" }
+- env: { TARGET: "${{ github.base_ref }}" }
+  run: |
+    mkdir -p "$RUNNER_TEMP/judge"
+    git archive "origin/$TARGET" .entropy | tar -x -C "$RUNNER_TEMP/judge"
+    node "$RUNNER_TEMP/judge/.entropy/gate.mjs" run --base "origin/$TARGET"
+    node "$RUNNER_TEMP/judge/.entropy/gate.mjs" review --base "origin/$TARGET"   # once you use vet
+```
+
+Then make the check required on your host. A file in a repository cannot do that for you.
 If you have other skill packs, `node scripts/doctor.mjs --dirs <skill folders>` lists clashes.
 
 ## The programs
@@ -53,12 +65,13 @@ If you have other skill packs, `node scripts/doctor.mjs --dirs <skill folders>` 
 
 What `gate.mjs run` holds, with no setting to turn it off:
 
-- It finds the base itself and uses the **base's** rules, so a branch cannot weaken its own judge.
+- It finds the base and uses the **base's** rules. Rules the branch adds run too.
 - It scans committed, uncommitted and untracked lines, and secrets in any commit on the branch.
 - Old failures are matched one by one. They stay visible and never hide a new one.
 - Fewer tests running than on the base fails, unless a commit says `Tests-Removed: <reason>`.
-- A change named a fix must bring a test that fails on the old code.
-- A silenced lint, type or test needs `reason: <why>` on the line. A secret is never excused that way.
+- The tests of a commit named `fix:` must fail on the code before it. A fix with no test gets a warning.
+- A silenced lint, type or test needs a comment with `reason: <why>`. A secret is never excused that way.
+- Both sides run in the same installed packages, or in ones that `setup` makes. Your own are never written to by `setup`.
 - If it could not look, the answer is an error, not a pass.
 
 Your own rules go in `gate.json` under `rules`, each with a `bad` and a `good` example. The gate
@@ -75,6 +88,7 @@ the result. It cannot change the result. Findings written by a model go through
 
 Requirements interviews beyond one round, tickets, deployment, rollback and monitoring. The gate reads
 added lines and test results; it cannot see a weakened assertion or a wrong design. That is `vet`'s job.
+`review` keeps count of who said what. It cannot prove that a named reviewer really looked.
 
 ## Work on this repo
 

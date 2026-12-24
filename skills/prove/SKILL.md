@@ -29,7 +29,8 @@ Tests on tidy data do not show that real use works. Before calling a change done
 ## TDD
 
 Work in vertical slices: one failing behavioral test, then the smallest change that passes it.
-A test for a fix counts only after it failed on the old code; `gate.mjs` replays it there.
+A test for a fix counts only after it failed on the old code. Name the commit `fix: ...` and the
+gate replays its tests on the code just before it.
 Work out the expected value by hand or from an outside source, before seeing the output.
 Banned anti-patterns:
 
@@ -47,7 +48,7 @@ On a bug, follow [references/diagnose.md](references/diagnose.md).
 ## Is it better?
 
 A claim that something improved (speed, size, quality, a prompt, a harness, a model) goes
-through `scripts/climb.mjs`, which measures both versions itself and answers KEEP, REVERT,
+through `node .entropy/climb.mjs`, which measures both versions itself and answers KEEP, REVERT,
 INCONCLUSIVE or INVALID. Read [references/improve.md](references/improve.md) first.
 
 ## Attack the Premise

@@ -35,7 +35,8 @@ A line rule goes in `.entropy/gate.json`, with the class as its `id`:
   "fix": "Use the builder in db.ts", "bad": "query(`select 1`)", "good": "query(select(1))" }
 ```
 
-The gate refuses a rule that misses `bad` or flags `good`. Before keeping it:
+The gate refuses a rule that misses `bad` or flags `good`, and runs a new rule on the branch that
+adds it. For a type or a test instead, record it as `encoded` so that `PROMOTE` stops. Before keeping it:
 
 1. Put the original mistake back and watch the check fail, by the route a user would meet it.
 2. Replay it on recent merged changes: `< 5%` false alarms, or cut it.

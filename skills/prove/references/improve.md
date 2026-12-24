@@ -10,8 +10,24 @@ For anything tuned by trying: speed, bundle size, a prompt, an agent harness, a 
   "guard": ["npm", "test"], "held_out": ["node", "eval/latency.mjs", "--held-out"] }
 ```
 
-Run `node scripts/climb.mjs try.json`. The metric prints a number, or JSON with a score per case:
-`{"cases": {"a1": 1, "a2": 0}, "groups": {"a1": "call-7"}, "activations": 12, "answers_by": "person"}`.
+Commit the change on a branch, then run `node .entropy/climb.mjs try.json`. Each side is a clean copy
+of its commit, and commands run from the top of the repository. The metric prints a number. For a
+model or a harness, print one line of JSON with a score per case instead:
+
+```json
+{ "cases": { "a1": 1, "a2": 0 }, "groups": { "a1": "call-7", "a2": "call-9" }, "activations": 12, "answers_by": "person" }
+```
+
+`groups` names the source item each case came from, so copies count once. `activations` says how
+often the changed part ran. `answers_by` is `person` or `record`, never the system itself.
+
+| Setting | Meaning |
+| --- | --- |
+| `min_effect` | Smallest gain worth having, in the metric's own unit: `5` for milliseconds, `0.02` for a 0 to 1 score |
+| `harness` | Every file that decides the score, with its cases. Files the commands name are added for you |
+| `setup` | Makes what git ignores in each copy: installed packages, weights, a build |
+| `goal` | `better` (default), or `simpler`: less of our own code and no worse. Use it to remove scaffolding |
+| `min_cases`, `max_attempts` | Fewest independent cases (10), and tries before the exam is worn out (20) |
 
 ## Before the first try
 

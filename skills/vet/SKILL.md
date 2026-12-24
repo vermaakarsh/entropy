@@ -10,7 +10,7 @@ Single job: take a diff from open to ready. The reviewer never edits the tree.
 
 ## Layer 0 first
 
-Run `node .entropy/gate.mjs run` (in this repo, `scripts/gate.mjs`). It finds the base itself.
+Run `node .entropy/gate.mjs run`. It finds the branch this one merges into, or asks for `--base`.
 
 | Exit | Meaning | Do |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ Do not repeat what the gate decides. Oversized files are `WARN`, not a finding.
 
 ## A round
 
-1. **Bar.** `gate.mjs review --start --bar "Blocks: ..."`. Two lines on what would block *this*
+1. **Bar.** Commit, then `gate.mjs review --start --bar "Blocks: ..."`. Two lines on what would block *this*
    change. Contrived cases and faults already on the base do not.
 2. **Read** in a fresh context that has not seen the author's reasoning, read-only. Read the
    callers, not only the diff. Two axes, sequential:
@@ -34,13 +34,17 @@ Do not repeat what the gate decides. Oversized files are `WARN`, not a finding.
    place it occurs, not one line. Zero findings is a valid result.
    `BLOCKER` needs proof. A serious risk without it is `UNPROVEN-HIGH`, never buried in `NOTE`.
    Then `SHOULD-FIX`, and at most three `NOTE`s. Drop style nits.
-4. **Answer every finding:** `fixed` with the commit, `disproved` with evidence, or `accepted`
-   by a named person. The author cannot dismiss a blocker alone.
-5. **Again.** Run the gate, start the next round. It lists only the new diff and what not to repeat.
+4. **The author answers every finding:** `fixed` with a commit made since, `disproved` with
+   evidence, or `accepted` by a named person. The author cannot dismiss a blocker alone.
+5. **Again.** Run the gate, start the next round. The reviewer checks each answer and reads only the
+   new diff. If a fix did not hold, raise the same finding again.
+
+Commit `.entropy/review.jsonl` with the branch. Keep findings files and the pull request text
+outside the repository, or pipe them in with `-`; a new file changes the tree under review.
 
 ## When to stop
 
-- `gate.mjs review` exits 0: this tree is approved. Any later commit makes that stale.
+- `gate.mjs review`, with no flags, exits 0: this tree is approved. Any later change makes that stale.
 - **PREMISE:** a class came back in a later round. Stop patching cases. Reverse the default or
   replace the part.
 - **round_limit:** after three rounds the approach is probably wrong. Ask the owner: one more

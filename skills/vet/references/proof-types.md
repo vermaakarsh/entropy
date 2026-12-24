@@ -3,19 +3,25 @@
 ```json
 {
   "verdict": "CHANGES",
+  "by": "second reader",
+  "checked": "Read cart.ts and its two callers, ran the empty and the 10,000-item cart",
   "findings": [{
     "class": "empty-input", "severity": "BLOCKER", "path": "src/cart.ts", "line": 40,
     "claim": "An empty cart gives the wrong total, also in refund.ts:12",
     "proof": { "command": "node cart.mjs []", "exit_code": 1, "observed": "NaN" }
   }],
-  "answers": [{ "id": "r1-1", "status": "fixed", "evidence": "3f2c1ab" }]
+  "answers": [{ "id": "a3f9-1", "status": "fixed", "evidence": "3f2c1ab" }]
 }
 ```
 
 - `verdict`: `APPROVE` or `CHANGES`. `APPROVE` is refused while a blocker is open.
+- `by` and `checked`: who reviewed, not the author, and what they read and ran. Names are taken on trust.
 - `class`: a short slug for the kind of mistake. Reuse the same slug; repeats are counted by it.
-- `origin`: `introduced` (default) or `pre-existing`. A fault already on the base never blocks.
-- `answers`: `fixed` needs a commit, `disproved` needs evidence, `accepted` needs `by`.
+- `origin`: `introduced` (default) or `pre-existing`. A fault already on the base never
+  blocks, but it stays in the output.
+- `answers`: usually a file of their own. `fixed` needs a commit made after the finding, `disproved`
+  needs evidence, `accepted` needs `by`.
+- `encoded`: `[{ "class": "empty-input", "held_by": "src/cart.ts" }]`, once a type, test or check prevents the class.
 
 A `BLOCKER` needs one of:
 
