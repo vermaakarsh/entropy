@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import {
   detectPackageManager,
   discover,
@@ -325,6 +325,30 @@ describe("gate timeout and fingerprint", () => {
 });
 
 describe("gate discovery languages", () => {
+  it("picks tools from the repo's own configuration, never from the machine's PATH", () => {
+    const bin = tmpDir("fake-bin-");
+    for (const tool of ["ruff", "mypy", "pytest"]) {
+      write(bin, tool, "#!/bin/sh\nexit 1\n");
+      chmodSync(join(bin, tool), 0o755);
+    }
+    const before = process.env.PATH;
+    process.env.PATH = `${bin}${delimiter}${before}`;
+    try {
+      const bare = discover(copyFixture("green-python")).checks.map((c) => c.id);
+      assert.deepEqual(bare, ["unittest"]);
+
+      const configured = copyFixture("green-python");
+      write(configured, "pyproject.toml", "[tool.ruff]\n[tool.mypy]\n[tool.pytest.ini_options]\n");
+      assert.deepEqual(discover(configured).checks.map((c) => c.id), ["pytest", "ruff", "mypy"]);
+
+      const declared = copyFixture("green-python");
+      write(declared, "requirements-dev.txt", "pytest==9.2.0\n");
+      assert.deepEqual(discover(declared).checks.map((c) => c.id), ["pytest"]);
+    } finally {
+      process.env.PATH = before;
+    }
+  });
+
   it("discovers go vendor flag, gofmt, and rust checks", () => {
     const go = copyFixture("green-go");
     write(go, "vendor/modules.txt", "# vendor\n");

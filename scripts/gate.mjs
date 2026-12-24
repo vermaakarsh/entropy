@@ -287,10 +287,18 @@ export function discover(root) {
   if (pythonMarkers) {
     languages.push("python");
     const pyproject = exists(root, "pyproject.toml") ? readFileSync(join(root, "pyproject.toml"), "utf8") : "";
+    // Only the repo's own files decide. A tool found on PATH would make the same
+    // commit pass on one machine and fail on another.
+    const requirements = readdirSync(root)
+      .filter((name) => /^requirements.*\.txt$/.test(name))
+      .map((name) => readFileSync(join(root, name), "utf8"))
+      .join("\n");
     const wantsPytest =
       exists(root, "pytest.ini") ||
-      /\[tool\.pytest/.test(pyproject) ||
-      Boolean(whichSync("pytest", root));
+      exists(root, "conftest.py") ||
+      exists(root, "tests/conftest.py") ||
+      /\bpytest\b/.test(pyproject) ||
+      /^\s*pytest\b/m.test(requirements);
     if (wantsPytest) {
       checks.push({
         id: "pytest",
@@ -310,7 +318,7 @@ export function discover(root) {
         required: true,
       });
     }
-    if (exists(root, "ruff.toml") || exists(root, ".ruff.toml") || /\[tool\.ruff/.test(pyproject) || whichSync("ruff", root)) {
+    if (exists(root, "ruff.toml") || exists(root, ".ruff.toml") || /\[tool\.ruff/.test(pyproject)) {
       checks.push({
         id: "ruff",
         kind: "lint",
@@ -321,7 +329,7 @@ export function discover(root) {
         required: true,
       });
     }
-    if (exists(root, "mypy.ini") || /\[tool\.mypy/.test(pyproject) || whichSync("mypy", root)) {
+    if (exists(root, "mypy.ini") || /\[tool\.mypy/.test(pyproject)) {
       checks.push({
         id: "mypy",
         kind: "typecheck",
