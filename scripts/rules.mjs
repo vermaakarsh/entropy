@@ -1,0 +1,224 @@
+/**
+ * One table of line rules, and the reader that feeds it. No dependencies, no model.
+ *
+ * A rule is trusted only because it proves itself: `bad` must be caught, `good`
+ * must not. The tests loop over RULES; a repo's own rules are proven on every load.
+ */
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+
+// Joined at run time, so this file never contains the text its own rules look for.
+const j = (...parts) => parts.join("");
+const SAMPLE = j("q9Zt7", "Lm2Xr4", "Tk1Vb6");
+
+const CODE = /\.(?:[cm]?[jt]sx?|vue|svelte|py|go|rs|java|kts?|rb|php|cs|swift|scala)$/;
+const JS = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
+const TS = /\.(?:[cm]?tsx?|vue|svelte)$/;
+const PY = /\.pyi?$/;
+const TEST = /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:test_[^/]+|conftest)\.py$|_test\.(?:py|go)$/;
+const CONFIG = /(?:^|\/)\.env[^/]*$|\.(?:ya?ml|ini|properties|toml|conf|cfg|env|sh|tfvars)$/;
+const ANY = /./;
+
+const NAME = "[A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?key|private[_-]?key|enc(?:ryption)?[_-]?key|secret|token|passw(?:or)?d)";
+const PLACEHOLDER =
+  /^(?:x{3,}.*|\*{3,}|\.{3,}|<.*|[$%{].*|your[-_ ]?.*|.*change[-_]?me.*|.*example.*|.*placeholder.*|dummy.*|.*redacted.*|password|passwd|secret|none|null|true|false|undefined|process\.env.*|os\.environ.*|\[.*)$/i;
+
+const SECRET_FIX = "Remove the value, rotate it, and read it from the environment or a secret store.";
+
+export const RULES = [
+  {
+    id: "aws-access-key", kind: "secret", files: ANY, fix: SECRET_FIX,
+    re: /\b(A(?:KIA|SIA)[0-9A-Z]{16})\b/,
+    bad: [["a.txt", j("AK", "IA", "Q7ZP4LMN8RTVW2XY")]],
+    good: [["a.txt", "AKIA is the prefix of an access key id"]],
+  },
+  {
+    id: "private-key", kind: "secret", files: ANY, fix: SECRET_FIX,
+    re: /(-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----)/,
+    bad: [["k.pem", j("-----BEGIN OPENSSH ", "PRIVATE KEY-----")]],
+    good: [["k.pem", "-----BEGIN PUBLIC KEY-----"]],
+  },
+  {
+    id: "vendor-token", kind: "secret", files: ANY, fix: SECRET_FIX,
+    re: /\b((?:gh[pousr]_|github_pat_|glpat-|npm_|xox[baprs]-|sk-(?:[a-z]+-)*)[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{35})/,
+    bad: [["a.txt", j("gh", "p_", SAMPLE, SAMPLE)]],
+    good: [["a.txt", "ghp_ marks a personal token"]],
+  },
+  {
+    id: "url-password", kind: "secret", files: ANY, fix: SECRET_FIX,
+    re: /\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/'"`]+:([^\s@/'"`]{4,})@/i,
+    bad: [["a.ts", j("postgres://app:", SAMPLE, "@db/x")]],
+    good: [["a.ts", "postgres://user:password@localhost/db"], ["a.ts", "https://host:8080/a@b"]],
+  },
+  {
+    id: "bearer-token", kind: "secret", files: ANY, fix: SECRET_FIX,
+    re: /\bBearer\s+([A-Za-z0-9._~+/-]{24,}=*)/,
+    bad: [["a.ts", j("Bearer ", SAMPLE, SAMPLE)]],
+    good: [["a.ts", "Authorization: Bearer ${token}"]],
+  },
+  {
+    id: "assigned-secret", kind: "secret", files: ANY, fix: SECRET_FIX,
+    re: new RegExp(`(?:^|[^A-Za-z0-9])${NAME}["'\`]?\\s*(?::=|=>|[:=])\\s*["'\`]([^"'\`\\s]{8,})["'\`]`, "i"),
+    bad: [["a.json", j('"client_secret": "', SAMPLE, '"')]],
+    good: [["a.ts", "function login(token: string) {}"], ["a.ts", 'const apiKey = "changeme-please"']],
+  },
+  {
+    id: "assigned-secret-config", kind: "secret", files: CONFIG, fix: SECRET_FIX,
+    re: new RegExp(`^\\s*(?:export\\s+|-\\s+)?${NAME}\\s*[:=]\\s*([^\\s"'\`#]{8,})\\s*(?:#.*)?$`, "i"),
+    bad: [[".env", j("DB_PASSWORD=", SAMPLE)], ["a.yaml", j("  JWT_SECRET: ", SAMPLE)]],
+    good: [["a.yaml", "password: ${DB_PASSWORD}"], [".env.example", "API_KEY=your-key-here"]],
+  },
+  {
+    id: "js-lint-off", kind: "suppression", files: JS,
+    fix: "Fix the cause, or add `reason: <why>` on the same line.",
+    re: /@ts-(?:ignore|nocheck|expect-error)\b|(?:eslint|oxlint)-(?:disable)|biome-(?:ignore)/,
+    bad: [["a.ts", j("// @ts-", "ignore")], ["a.js", j("// eslint-", "disable-next-line")]],
+    good: [["README.md", j("Avoid @ts-", "ignore")], ["a.ts", "// ignore blank lines"]],
+  },
+  {
+    id: "ts-any", kind: "suppression", files: TS,
+    fix: "Name the real type, or use `unknown` and narrow it.",
+    re: /(?::\s*any\b|\bas\s+any\b|<any>)(?!\s+[a-z])/,
+    bad: [["a.ts", j("const x: an", "y = 1")], ["a.ts", j("y as an", "y")]],
+    good: [["README.md", "Rule: any change needs a test."], ["a.ts", "// note: any caller may retry"]],
+  },
+  {
+    id: "py-lint-off", kind: "suppression", files: PY,
+    fix: "Fix the cause, or add `reason: <why>` on the same line.",
+    re: /#\s*(?:noqa|type:\s*ignore|pyright:\s*ignore|pylint:\s*disable|pragma:\s*no\s*cover)\b/,
+    bad: [["a.py", j("import x  # no", "qa")]],
+    good: [["a.py", "# ignore blank lines"]],
+  },
+  {
+    id: "native-lint-off", kind: "suppression", files: /\.(?:rs|go|java|kts?|cs|swift)$/,
+    fix: "Fix the cause, or add `reason: <why>` on the same line.",
+    re: /#!?\[allow\(|\/\/\s*nolint\b|@Suppress(?:Warnings)?\b|#pragma\s+warning\s+disable|swiftlint:disable/,
+    bad: [["a.rs", j("#[al", "low(dead_code)]")], ["a.go", j("x() // no", "lint")]],
+    good: [["a.rs", "fn allow(x: u8) {}"]],
+  },
+  {
+    id: "test-off", kind: "suppression", files: CODE,
+    fix: "Run the test, delete it with a `Tests-Removed:` note, or add `reason: <why>`.",
+    re: /\b(?:it|test|describe|context|suite)\.(?:skip|todo|fixme)\b|(?<![.\w])x(?:it|describe|test)\(|@pytest\.mark\.(?:skip|skipif|xfail)\b|@unittest\.skip|\bt\.Skip\w*\(|#\[ignore\]|@(?:Disabled|Ignore)\b/,
+    bad: [["a.test.ts", j("it.sk", 'ip("x")')], ["a.rs", j("#[ig", "nore]")]],
+    good: [["a.ts", "list.skip(1)"], ["a.rs", '#[ignore = "needs a device"]']],
+  },
+  {
+    id: "test-focus", kind: "suppression", files: JS,
+    fix: "Remove the focus so the whole suite runs.",
+    re: /\b(?:it|test|describe|context|suite)\.only\b|(?<![.\w])f(?:it|describe)\(/,
+    bad: [["a.test.ts", j("it.on", 'ly("x")')]],
+    good: [["a.ts", "model.fit(x)"], ["a.ts", "outfit(x)"]],
+  },
+  {
+    id: "always-true", kind: "suppression", files: TEST,
+    fix: "Assert the exact expected value, so the test can fail.",
+    re: /\bassert\s+True\b|\bor\s+True\b|expect\(true\)\.to(?:Be|Equal)\(true\)|assert(?:\.ok)?\(true\)|\|\|\s*true\b/,
+    bad: [["test_a.py", j("assert x or Tr", "ue")], ["a.test.ts", j("expect(tr", "ue).toBe(true)")]],
+    good: [["a.test.ts", "expect(done).toBe(true)"], ["a.sh", "rm -f x || true"]],
+  },
+];
+
+// Code nobody here wrote is not held to our style. It is still searched for secrets.
+const VENDORED = /(?:^|\/)(?:node_modules|vendor|third_party|dist|target)\/|\.min\.js$/;
+const REASON = /reason\s*[:=]\s*["']?\S{3,}|\s--\s+\S{3,}/i;
+export const hash16 = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
+
+/** Apply rules to added lines. Secrets are reported by hash and never by value. */
+export function scanLines(rows, { rules = RULES, knownSafe = [] } = {}) {
+  const findings = [];
+  const warnings = [];
+  const safe = new Set(knownSafe);
+  for (const row of rows) {
+    for (const rule of rules) {
+      if (!rule.files.test(row.path)) continue;
+      if (rule.kind !== "secret" && VENDORED.test(row.path)) continue;
+      const match = rule.re.exec(row.text);
+      if (!match) continue;
+      const hit = { check: "diff", rule: rule.id, path: row.path, line: row.line, message: `${rule.kind}: ${rule.id}`, fix: rule.fix };
+      if (rule.kind === "secret") {
+        if (PLACEHOLDER.test(match[1])) continue;
+        hit.safe_id = hash16(match[1]);
+        if (safe.has(hit.safe_id)) continue;
+        if (row.commit) hit.message += ` (in history, commit ${row.commit.slice(0, 7)})`;
+        findings.push(hit);
+      } else if (REASON.test(row.text)) {
+        warnings.push({ code: "reasoned-exception", path: row.path, line: row.line, message: `${rule.id} allowed with a written reason` });
+      } else findings.push(hit);
+    }
+  }
+  return { findings, warnings };
+}
+
+/** Turn gate.json `rules` into rules, refusing any that cannot prove itself. */
+export function compileRepoRules(list = []) {
+  return list.map((raw) => {
+    const id = raw?.id || "(no id)";
+    const fail = (why) => {
+      throw Object.assign(new Error(`rule ${id} ${why}`), { code: "unproven_rule" });
+    };
+    for (const key of ["id", "files", "pattern", "fix", "bad", "good"]) {
+      if (typeof raw?.[key] !== "string" || !raw[key].trim()) fail(`needs a non-empty "${key}"`);
+    }
+    if (RULES.some((r) => r.id === id)) fail("reuses the id of a built-in rule");
+    const rule = { id, kind: "repo rule", fix: raw.fix, files: new RegExp(raw.files), re: new RegExp(raw.pattern) };
+    if (!rule.re.test(raw.bad)) fail("does not catch its own bad example");
+    if (rule.re.test(raw.good)) fail("also flags its own good example");
+    return rule;
+  });
+}
+
+export function git(cwd, args, extra = {}) {
+  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 2 ** 30, ...extra });
+}
+
+// Every option that personal git settings could change is pinned.
+const DIFF = ["--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "-U0"];
+const PIN = ["-c", "core.quotepath=off", "-c", "log.showSignature=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false"];
+
+const LOCKFILE = /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|bun\.lockb?|go\.sum)$|\.lock$/;
+
+function addedLines(diff, rows = [], commitMark = null) {
+  let path = null;
+  let line = 0;
+  let commit = null;
+  for (const text of diff.split("\n")) {
+    if (commitMark && text.startsWith(commitMark)) commit = text.slice(commitMark.length);
+    else if (text.startsWith("+++ ")) path = text === "+++ /dev/null" ? null : text.slice(6).replace(/\t$/, "");
+    else if (text.startsWith("@@")) line = Number(/\+(\d+)/.exec(text)?.[1] || 0);
+    else if (text.startsWith("+") && path) {
+      if (!LOCKFILE.test(path)) rows.push(commit ? { path, line, text: text.slice(1), commit } : { path, line, text: text.slice(1) });
+      line++;
+    }
+  }
+  return rows;
+}
+
+/**
+ * Everything the change adds: committed, uncommitted and untracked, against `base`.
+ * `history` holds lines added by any commit on the branch, so a removed secret is
+ * still seen. Throws when git cannot answer; the caller reports that as an error.
+ */
+export function readChange(cwd, base) {
+  const names = git(cwd, [...PIN, "diff", "--no-ext-diff", "--no-color", "--no-renames", "--name-status", "-z", base]).split("\0");
+  const files = [];
+  for (let i = 0; i + 1 < names.length; i += 2) files.push({ status: names[i], path: names[i + 1] });
+  const added = addedLines(git(cwd, [...PIN, "diff", ...DIFF, base]));
+  const untracked = git(cwd, [...PIN, "ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean);
+  for (const path of untracked) {
+    files.push({ status: "A", path });
+    const abs = join(cwd, path);
+    if (LOCKFILE.test(path) || !existsSync(abs) || !statSync(abs).isFile()) continue;
+    const bytes = readFileSync(abs);
+    if (bytes.includes(0)) continue;
+    bytes.toString("utf8").split("\n").forEach((text, i) => added.push({ path, line: i + 1, text }));
+  }
+  const mark = "entropy-commit ";
+  const history = addedLines(git(cwd, [...PIN, "log", "-p", "--no-merges", `--format=${mark}%H`, ...DIFF, `${base}..HEAD`]), [], mark);
+  return { files, added, history, untracked };
+}
+
+export const isTestFile = (path) => TEST.test(path);
+export const isSource = (path) => CODE.test(path);
