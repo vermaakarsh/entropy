@@ -1,0 +1,128 @@
+name: auto-merge
+
+on:
+  workflow_run:
+    workflows: [check]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+
+jobs:
+  auto-merge:
+    if: >
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refuse fork pull requests
+        id: pr
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const run = context.payload.workflow_run;
+            const pulls = run.pull_requests || [];
+            if (pulls.length !== 1) {
+              core.info("no unique pull request on this workflow run");
+              return;
+            }
+            const pr = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pulls[0].number,
+            });
+            if (pr.data.head.repo.full_name !== pr.data.base.repo.full_name) {
+              core.info("fork pull request: auto-merge disabled");
+              return;
+            }
+            core.setOutput("number", String(pr.data.number));
+            core.setOutput("base", pr.data.base.ref);
+            core.setOutput("sha", pr.data.head.sha);
+
+      - name: Require non-skipped gate-summary
+        if: steps.pr.outputs.number
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const sha = "${{ steps.pr.outputs.sha }}";
+            const checks = await github.rest.checks.listForRef({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              ref: sha,
+            });
+            const summary = checks.data.check_runs.find((c) => c.name === "gate-summary");
+            if (!summary) {
+              core.setFailed("gate-summary missing");
+              return;
+            }
+            if (summary.status !== "completed" || summary.conclusion !== "success") {
+              core.setFailed(`gate-summary conclusion=${summary.conclusion} status=${summary.status}`);
+              return;
+            }
+            core.setOutput("ok", "true");
+
+      - uses: actions/checkout@v4
+        if: steps.pr.outputs.number
+        with:
+          ref: ${{ steps.pr.outputs.base }}
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        if: steps.pr.outputs.number
+        with:
+          node-version: "20"
+
+      - name: Classify pull request files as data using the base checker
+        id: classify
+        if: steps.pr.outputs.number
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("fs");
+            const { execFileSync } = require("child_process");
+            const number = Number("${{ steps.pr.outputs.number }}");
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: number,
+              per_page: 100,
+            });
+            const paths = files.map((f) => f.filename);
+            if (paths.length === 0) {
+              core.setFailed("empty file list");
+              return;
+            }
+            if (!fs.existsSync("scripts/check-skills.mjs")) {
+              core.setFailed("base branch has no classifier");
+              return;
+            }
+            const out = execFileSync(process.execPath, ["scripts/check-skills.mjs", "--classify", ...paths], {
+              encoding: "utf8",
+            });
+            const rows = out.trim().split("\n").filter(Boolean).map((line) => {
+              const [cls, ...rest] = line.split("\t");
+              return { cls, path: rest.join("\t") };
+            });
+            core.info(out);
+            const blocked = rows.filter((r) => r.cls !== "D" && r.cls !== "M");
+            if (blocked.length) {
+              core.info("auto-merge blocked: " + blocked.map((r) => `${r.cls}:${r.path}`).join(", "));
+              core.setOutput("allow", "false");
+              return;
+            }
+            core.setOutput("allow", "true");
+
+      - name: Merge docs-only pull request
+        if: steps.pr.outputs.number && steps.classify.outputs.allow == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const number = Number("${{ steps.pr.outputs.number }}");
+            await github.rest.pulls.merge({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: number,
+              merge_method: "squash",
+            });

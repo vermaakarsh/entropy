@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "min_count": 1,
+  "timeouts": {
+    "default_ms": 120000
+  },
+  "languages": [
+    "node"
+  ],
+  "generated_allowlist": [
+    "**/package-lock.json",
+    "**/yarn.lock",
+    "**/pnpm-lock.yaml",
+    "**/bun.lock",
+    "**/bun.lockb",
+    "**/Cargo.lock",
+    "**/go.sum",
+    "**/*.snap",
+    "**/generated/**",
+    "**/__generated__/**",
+    "**/vendor/**",
+    "**/fixtures/**",
+    "**/*.generated.*"
+  ],
+  "lockfile_allowlist": [
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "bun.lock",
+    "bun.lockb",
+    "Cargo.lock",
+    "go.sum",
+    "poetry.lock",
+    "Pipfile.lock",
+    "composer.lock"
+  ],
+  "checks": [
+    {
+      "id": "node-test",
+      "kind": "test",
+      "argv": [
+        "node",
+        "--test",
+        "--test-reporter=tap",
+        "test/gate.test.mjs",
+        "test/check-skills.test.mjs",
+        "test/doctor.test.mjs",
+        "test/climb.test.mjs",
+        "test/trigger-suite.test.mjs"
+      ],
+      "parser": "node-test-tap",
+      "timeout_ms": 120000,
+      "required": true
+    }
+  ],
+  "diff_checks": {
+    "secrets": true,
+    "suppressions": true,
+    "max_lines_warn": 1000
+  }
+}

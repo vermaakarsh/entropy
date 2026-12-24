@@ -1,0 +1,5 @@
+interface:
+  display_name: "Prove"
+  short_description: "prove"
+policy:
+  allow_implicit_invocation: true

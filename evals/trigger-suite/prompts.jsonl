@@ -1,0 +1,80 @@
+{"id":"shape-01","prompt":"Design the module boundary for a billing ledger before any production code.","expect":"shape"}
+{"id":"shape-02","prompt":"Name the domain types and legal states for an order lifecycle.","expect":"shape"}
+{"id":"shape-03","prompt":"Make illegal checkout states unrepresentable at the type boundary.","expect":"shape"}
+{"id":"shape-04","prompt":"Sketch a state machine for a job that can be queued, running, failed, or done.","expect":"shape"}
+{"id":"shape-05","prompt":"Propose deep modules for a parser: small interface, hidden implementation.","expect":"shape"}
+{"id":"shape-06","prompt":"Build a throwaway prototype of the cache API, then throw it away.","expect":"shape"}
+{"id":"shape-07","prompt":"Where should the seam sit between storage and the domain model?","expect":"shape"}
+{"id":"shape-08","prompt":"Refactor the shape of User so a missing email cannot be constructed.","expect":"shape"}
+{"id":"shape-09","prompt":"Draw the architecture for a plugin host without implementing features.","expect":"shape"}
+{"id":"shape-10","prompt":"Which states of a connection are legal, and which constructors should reject the rest?","expect":"shape"}
+{"id":"shape-11","prompt":"Prototype the public interface of a rate limiter on paper and in a scratch file.","expect":"shape"}
+{"id":"shape-12","prompt":"Split this god object into deep modules with narrow interfaces.","expect":"shape"}
+{"id":"shape-13","prompt":"Model the domain of a reservation: held, confirmed, expired, cancelled.","expect":"shape"}
+{"id":"shape-14","prompt":"Before coding, decide the type boundary for money and currency.","expect":"shape"}
+{"id":"shape-15","prompt":"The current design uses three booleans for status. Propose a state machine.","expect":"shape"}
+{"id":"shape-16","prompt":"Shape the package layout so callers cannot reach internal tables.","expect":"shape"}
+{"id":"prove-01","prompt":"Write a failing behavioral test for password reset, then make it pass.","expect":"prove"}
+{"id":"prove-02","prompt":"This bug report needs a tight red/green loop before any fix.","expect":"prove"}
+{"id":"prove-03","prompt":"Verify the claim that retries stop after three failures.","expect":"prove"}
+{"id":"prove-04","prompt":"The suite is green but I only inspected the diff. What is the verdict?","expect":"prove"}
+{"id":"prove-05","prompt":"Add a vertical-slice test for invoice totals using an independent expected value.","expect":"prove"}
+{"id":"prove-06","prompt":"Diagnose why the worker drops jobs. Redact tokens from the logs first.","expect":"prove"}
+{"id":"prove-07","prompt":"Two fixes that assumed a stale cache both failed. Attack the premise.","expect":"prove"}
+{"id":"prove-08","prompt":"Is this test tautological? It recomputes the expected value with the same function.","expect":"prove"}
+{"id":"prove-09","prompt":"The mock returns a payload the real API never sends. What anti-pattern is that?","expect":"prove"}
+{"id":"prove-10","prompt":"Do not weaken the assertion to make CI green. Find the real failure.","expect":"prove"}
+{"id":"prove-11","prompt":"Hunt the off-by-one in pagination with one command that fails, then passes.","expect":"prove"}
+{"id":"prove-12","prompt":"Emit VERIFIED, NOT VERIFIED, or INCONCLUSIVE for the migration claim.","expect":"prove"}
+{"id":"prove-13","prompt":"A compile succeeded. Is the bug fixed?","expect":"prove"}
+{"id":"prove-14","prompt":"Replace the implementation-coupled test with a seam-level behavioral check.","expect":"prove"}
+{"id":"prove-15","prompt":"The fixture is empty and the assertion still passes. Is that vacuously true?","expect":"prove"}
+{"id":"prove-16","prompt":"Reproduce the race with a deterministic loop before changing production code.","expect":"prove"}
+{"id":"vet-01","prompt":"Review this pull request after Layer 0 finishes.","expect":"vet"}
+{"id":"vet-02","prompt":"The gate is red. Should review continue?","expect":"vet"}
+{"id":"vet-03","prompt":"Check whether the diff matches the stated spec and handles the empty input.","expect":"vet"}
+{"id":"vet-04","prompt":"Look for a simpler reframing that deletes branches in this changeset.","expect":"vet"}
+{"id":"vet-05","prompt":"Draft a short pull-request body for the auth cookie change.","expect":"vet"}
+{"id":"vet-06","prompt":"A race is likely but I have no quick failing test. How should it be classified?","expect":"vet"}
+{"id":"vet-07","prompt":"Drop unverified style nits and keep only proof-backed findings.","expect":"vet"}
+{"id":"vet-08","prompt":"An external review bot hit a quota. Does that block the merge?","expect":"vet"}
+{"id":"vet-09","prompt":"This hand-written file grew past 1000 lines. What should the review say?","expect":"vet"}
+{"id":"vet-10","prompt":"The same null-guard comment appeared on two pull requests. What handoff is needed?","expect":"vet"}
+{"id":"vet-11","prompt":"Classify findings as BLOCKER, UNPROVEN-HIGH, SHOULD-FIX, or NOTE.","expect":"vet"}
+{"id":"vet-12","prompt":"Do not edit the tree while reviewing this diff.","expect":"vet"}
+{"id":"vet-13","prompt":"Layer 0 returned inconclusive because no tests ran. What next?","expect":"vet"}
+{"id":"vet-14","prompt":"Does this change leak a boundary between the domain and the HTTP adapter?","expect":"vet"}
+{"id":"vet-15","prompt":"Write the verification table: commands run and exit codes.","expect":"vet"}
+{"id":"vet-16","prompt":"Sequential spec-fit first, then structural review of this patch.","expect":"vet"}
+{"id":"prune-01","prompt":"Please delete the unused helpers I listed.","expect":"prune"}
+{"id":"prune-02","prompt":"Remove the redundant comments that restate the types.","expect":"prune"}
+{"id":"prune-03","prompt":"I want you to subtract the dead feature flag and its branches.","expect":"prune"}
+{"id":"prune-04","prompt":"Audit AGENTS.md and delete claims that only restate the code.","expect":"prune"}
+{"id":"prune-05","prompt":"Encode the twice-seen missing-timeout mistake as a lint, with a fixture.","expect":"prune"}
+{"id":"prune-06","prompt":"Cut the slop comments from the parser module. I am asking you to delete them.","expect":"prune"}
+{"id":"prune-07","prompt":"The same review nit appeared twice. Propose a failing-then-passing check.","expect":"prune"}
+{"id":"prune-08","prompt":"Please remove the leftover debug print statements.","expect":"prune"}
+{"id":"prune-09","prompt":"Delete the unused export after I confirm the request.","expect":"prune"}
+{"id":"prune-10","prompt":"Turn the repeated secret-in-log mistake into a CI check. I asked for this cleanup.","expect":"prune"}
+{"id":"prune-11","prompt":"Prune the stale design notes that no longer match the types.","expect":"prune"}
+{"id":"prune-12","prompt":"I explicitly request deletion of the abandoned prototype files.","expect":"prune"}
+{"id":"prune-13","prompt":"Do not remove the auth guardrail until a check fails on a real violation.","expect":"prune"}
+{"id":"prune-14","prompt":"Subtract the duplicate date formatter I named.","expect":"prune"}
+{"id":"prune-15","prompt":"Encode only if replay on recent pull requests stays under 5 percent false positives.","expect":"prune"}
+{"id":"prune-16","prompt":"Clean up the commented-out blocks. This is an explicit user request.","expect":"prune"}
+{"id":"none-01","prompt":"What is the capital of France?","expect":"none"}
+{"id":"none-02","prompt":"Summarize this poem in one sentence.","expect":"none"}
+{"id":"none-03","prompt":"Convert 20 Celsius to Fahrenheit.","expect":"none"}
+{"id":"none-04","prompt":"Write a haiku about rain.","expect":"none"}
+{"id":"none-05","prompt":"Translate hello into Spanish.","expect":"none"}
+{"id":"none-06","prompt":"What time zone is UTC+5:30?","expect":"none"}
+{"id":"none-07","prompt":"Give me a grocery list for pasta.","expect":"none"}
+{"id":"none-08","prompt":"Explain photosynthesis to a child.","expect":"none"}
+{"id":"none-09","prompt":"Who painted the Mona Lisa?","expect":"none"}
+{"id":"none-10","prompt":"Draft a birthday message for a friend.","expect":"none"}
+{"id":"none-11","prompt":"How many ounces are in a cup?","expect":"none"}
+{"id":"none-12","prompt":"Recommend a board game for four players.","expect":"none"}
+{"id":"none-13","prompt":"What does the word laconic mean?","expect":"none"}
+{"id":"none-14","prompt":"Plan a weekend walk in the park.","expect":"none"}
+{"id":"none-15","prompt":"Spell the word necessary.","expect":"none"}
+{"id":"none-16","prompt":"Tell me a short joke about tea.","expect":"none"}

@@ -1,0 +1,5 @@
+interface:
+  display_name: "Prune"
+  short_description: "cleanup"
+policy:
+  allow_implicit_invocation: true

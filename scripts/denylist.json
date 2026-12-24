@@ -1,0 +1,29 @@
+{
+  "model_slug_patterns": [
+    "\\bgpt-[0-9][a-z0-9._-]*\\b",
+    "\\bchatgpt-[a-z0-9._-]+\\b",
+    "\\bclaude-(?:opus|sonnet|haiku|instant|[0-9])[a-z0-9._-]*\\b",
+    "\\bgemini-[0-9][a-z0-9._-]*\\b",
+    "\\bo[1-9]-(?:mini|preview|pro)\\b",
+    "\\bllama-[0-9][a-z0-9._-]*\\b",
+    "\\bmistral-[a-z0-9._-]+\\b",
+    "\\bdeepseek-[a-z0-9._-]+\\b",
+    "\\bgrok-[0-9][a-z0-9._-]*\\b",
+    "\\bcommand-r(?:-plus)?\\b"
+  ],
+  "private_path_patterns": [
+    "(?:^|[\\s\"'`])/(?:home|Users|workspace)/",
+    "[A-Za-z]:\\\\Users\\\\",
+    "agent-data/"
+  ],
+  "token_patterns": [
+    "\\bghp_[A-Za-z0-9]{20,}\\b",
+    "\\bgithub_pat_[A-Za-z0-9_]{20,}\\b",
+    "\\bsk-[A-Za-z0-9]{20,}\\b",
+    "\\bxox[baprs]-[A-Za-z0-9-]{10,}\\b",
+    "-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----"
+  ],
+  "email_patterns": [
+    "\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b"
+  ]
+}

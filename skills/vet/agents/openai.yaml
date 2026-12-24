@@ -1,0 +1,5 @@
+interface:
+  display_name: "Vet"
+  short_description: "Layer 0-first pull-request review"
+policy:
+  allow_implicit_invocation: true

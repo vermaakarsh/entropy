@@ -1,0 +1,7 @@
+# Protect skill text, gate scripts, CI, evals, and scope policy.
+skills/** @vermaakarsh
+scripts/** @vermaakarsh
+.github/** @vermaakarsh
+.entropy/** @vermaakarsh
+evals/** @vermaakarsh
+SCOPE.md @vermaakarsh

@@ -1,0 +1,5 @@
+interface:
+  display_name: "Prune"
+  short_description: "User-requested subtraction and rule encoding"
+policy:
+  allow_implicit_invocation: false

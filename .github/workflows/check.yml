@@ -1,0 +1,81 @@
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Unit and integration tests
+        run: npm test
+
+  skills:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Skill packaging and contracts
+        run: node scripts/check-skills.mjs
+
+  negative:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Negative-control suite
+        run: node scripts/check-skills.mjs --negative evals/bad-skills
+
+  fixtures:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Layer 0 fixture suite
+        run: node --test test/gate.test.mjs
+
+  gate-summary:
+    name: gate-summary
+    needs: [unit, skills, negative, fixtures]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every gate job to succeed
+        run: |
+          set -euo pipefail
+          results=(
+            "${{ needs.unit.result }}"
+            "${{ needs.skills.result }}"
+            "${{ needs.negative.result }}"
+            "${{ needs.fixtures.result }}"
+          )
+          for result in "${results[@]}"; do
+            if [ "$result" != "success" ]; then
+              echo "gate-summary: a required job reported '$result'"
+              exit 1
+            fi
+          done
+          echo "gate-summary: PASS"

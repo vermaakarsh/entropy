@@ -1,0 +1,1 @@
+{ "name": "zero-tests", "type": "module", "scripts": { "test": "node --test --test-reporter=tap" } }

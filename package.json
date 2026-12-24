@@ -1,0 +1,16 @@
+{
+  "name": "entropy",
+  "version": "0.9.0",
+  "description": "Portable software-engineering skills and a deterministic Layer 0 gate.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/gate.test.mjs test/check-skills.test.mjs test/doctor.test.mjs test/climb.test.mjs test/trigger-suite.test.mjs",
+    "check": "node scripts/check-skills.mjs",
+    "gate": "node scripts/gate.mjs run",
+    "gate:init": "node scripts/gate.mjs init"
+  }
+}

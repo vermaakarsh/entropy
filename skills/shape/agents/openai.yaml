@@ -1,0 +1,5 @@
+interface:
+  display_name: "Shape"
+  short_description: "Module boundaries, domain models, prototypes"
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,1 @@
+{ "name": "all-skipped", "type": "module", "scripts": { "test": "node --test --test-reporter=tap skip.test.mjs" } }

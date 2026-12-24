@@ -1,0 +1,1 @@
+{ "name": "red-node", "type": "module", "scripts": { "test": "node --test --test-reporter=tap add.test.mjs" } }
