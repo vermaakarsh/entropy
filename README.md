@@ -59,7 +59,7 @@ If you have other skill packs, `node scripts/doctor.mjs --dirs <skill folders>` 
 
 | Command | Answers | Exit codes |
 | --- | --- | --- |
-| `gate.mjs run` | Can this exact tree go to review? | 0 PASS, 1 FAIL, 2 could not decide, 3 base red and cannot compare |
+| `gate.mjs run` | Can this exact tree go to review? | 0 PASS, 1 FAIL, 2 could not decide, 3 the base is red as well |
 | `gate.mjs review` | Is this exact tree approved, and what is open? | the same |
 | `climb.mjs <spec.json>` | Is this version better? | 0 KEEP, 1 REVERT, 2 INVALID, 3 INCONCLUSIVE |
 
@@ -67,11 +67,14 @@ What `gate.mjs run` holds, with no setting to turn it off:
 
 - It finds the base and uses the **base's** rules. Rules the branch adds run too.
 - It scans committed, uncommitted and untracked lines, and secrets in any commit on the branch.
-- Old failures are matched one by one. They stay visible and never hide a new one.
+- A red check never passes, not even when the base is red too: no program can be sure which failure
+  is the old one. Skip each old failure with a `reason: <why>` on its line, and the suite is green,
+  the skips are listed, and a new failure shows.
 - Fewer tests running than on the base fails, unless a commit says `Tests-Removed: <reason>`.
 - The tests of a commit named `fix:` must fail on the code before it. A fix with no test gets a warning.
 - A silenced lint, type or test needs a comment with `reason: <why>`. A secret is never excused that way.
-- Both sides run in the same installed packages, or in ones that `setup` makes. Your own are never written to by `setup`.
+- The base runs in a private copy with its own clone of `node_modules`, or with what `setup` installs.
+  Nothing in it can reach your checkout. Python projects installed in editable form need `uv run` or the like.
 - If it could not look, the answer is an error, not a pass.
 
 Your own rules go in `gate.json` under `rules`, each with a `bad` and a `good` example. The gate

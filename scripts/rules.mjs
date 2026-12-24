@@ -43,13 +43,13 @@ export const RULES = [
   },
   {
     id: "vendor-token", kind: "secret", files: ANY, fix: SECRET_FIX,
-    re: /\b((?:gh[pousr]_|github_pat_|glpat-|npm_|xox[baprs]-|sk-(?:[a-z]+-)*)[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{35})/,
+    re: /\b((?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|sk-(?:[a-z]+-)*)[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}\b|AIza[A-Za-z0-9_-]{35})/,
     bad: [["a.txt", j("gh", "p_", SAMPLE, SAMPLE)]],
     good: [["a.txt", "ghp_ marks a personal token"]],
   },
   {
     id: "url-password", kind: "secret", files: ANY, fix: SECRET_FIX,
-    re: /\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/'"`]+:([^\s@/'"`]{4,})@/i,
+    re: /\b[a-z][a-z0-9+.-]*:\/\/([^\s:@/'"`]+):(?!\1@)([^\s@/'"`]{4,})@(?!localhost|127\.0\.0\.1)/i, value: 2,
     bad: [["a.ts", j("postgres://app:", SAMPLE, "@db/x")]],
     good: [["a.ts", "postgres://user:password@localhost/db"], ["a.ts", "https://host:8080/a@b"]],
   },
@@ -60,15 +60,14 @@ export const RULES = [
     good: [["a.ts", "Authorization: Bearer ${token}"]],
   },
   {
-    id: "assigned-secret", kind: "secret", files: ANY, fix: SECRET_FIX,
+    id: "assigned-secret", kind: "secret", files: ANY, fix: SECRET_FIX, generated: true,
     re: new RegExp(`(?:^|[^A-Za-z0-9])${NAME}["'\`]?\\s*(?::=|=>|[:=])\\s*["'\`]([^"'\`\\s]{8,})["'\`]`, "i"),
     bad: [["a.json", j('"client_secret": "', SAMPLE, '"')]],
     good: [["a.ts", "function login(token: string) {}"], ["a.ts", j("const apiKey", ' = "changeme-please"')]],
   },
   {
-    id: "assigned-secret-config", kind: "secret", files: CONFIG, fix: SECRET_FIX,
-    // Unquoted, so the value must look generated: letters with digits, or mixed case.
-    re: new RegExp(`^\\s*(?:export\\s+|-\\s+)?(?!existing)${NAME}\\s*[:=]\\s*((?=[^\\s]*[0-9A-Z])(?=[^\\s]*[a-zA-Z])[^\\s"'\`#]{8,})\\s*(?:#.*)?$`),
+    id: "assigned-secret-config", kind: "secret", files: CONFIG, fix: SECRET_FIX, generated: true,
+    re: new RegExp(`^\\s*(?:export\\s+|-\\s+)?(?!existing)${NAME}\\s*[:=]\\s*([^\\s"'\`#]{8,})\\s*(?:#.*)?$`),
     bad: [[".env", j("DB_PASSWORD=", SAMPLE)], ["a.yaml", j("  JWT_SECRET: ", SAMPLE)]],
     good: [["a.yaml", "password: ${DB_PASSWORD}"], [".env.example", "API_KEY=your-key-here"], ["a.yaml", "existingSecret: my-release-postgres"], ["a.yaml", "token: my-token-name"]],
   },
@@ -117,7 +116,7 @@ export const RULES = [
   {
     id: "always-true", kind: "suppression", files: { test: (path) => TEST.test(path) && CODE.test(path) },
     fix: "Assert the exact expected value, so the test can fail.",
-    re: /\bassert\s+True\b|\bor\s+True\b|expect\(true\)\.to(?:Be|Equal)\(true\)|assert(?:\.ok)?\(true\)|\|\|\s*true\b/,
+    re: /\bassert\s+True\b|\bor\s+True\b|expect\(true\)\.to(?:Be|Equal)\(true\)|assert(?:\.ok)?\(true\)|\|\|\s*true\s*\)/,
     bad: [["test_a.py", j("assert x or Tr", "ue")], ["a.test.ts", j("expect(tr", "ue).toBe(true)")]],
     good: [["a.test.ts", "expect(done).toBe(true)"], ["tests/stop.sh", "kill $PID || true"]],
   },
@@ -126,8 +125,21 @@ export const RULES = [
 // Code nobody here wrote is not held to our style. It is still searched for secrets.
 // The ledgers quote faults, so they are treated the same way.
 const VENDORED = /(?:^|\/)(?:node_modules|vendor|third_party|dist|target)\/|\.min\.js$|^\.entropy\/(?:review\.jsonl|climb\.tsv)$/;
-// A reason counts in a comment, or as a test marker's own argument. Never as a variable of that name.
-const REASON = /(?:\/\/|\/\*|#|<!--).*\breason\s*[:=]\s*\S{3,}|\breason\s*=\s*["'][^"']{3,}/i;
+/**
+ * A name such as "token" is not enough: a translation or a variable's name can follow it.
+ * A generated value moves between lower case, upper case and digits again and again.
+ */
+function looksGenerated(value) {
+  const kinds = [...value].map((c) => (/[a-z]/.test(c) ? "a" : /[A-Z]/.test(c) ? "A" : /\d/.test(c) ? "0" : "")).join("");
+  return kinds.replace(/(.)\1+/g, "$1").length > 3;
+}
+
+// A reason counts in a comment, or as a Python marker's own argument. Never in a string or as a variable.
+const REASON = /(?:\/\/|\/\*|#|<!--).*\breason\s*[:=]\s*\S{3,}/i;
+const gaveReason = (rule, { path, text }) => {
+  const code = text.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, "");
+  return (rule.reason || REASON).test(code) || (PY.test(path) && /\(.*\breason\s*=\s*["'][^"']{3,}/.test(text));
+};
 export const hash16 = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
 /** Apply rules to added lines. Secrets are reported by hash and never by value. */
@@ -143,12 +155,13 @@ export function scanLines(rows, { rules = RULES, knownSafe = [] } = {}) {
       if (rule.kind === "secret") {
         // Every match on the line, so that a placeholder cannot stand in front of a real value.
         for (const match of row.text.matchAll(new RegExp(rule.re.source, `g${rule.re.flags}`))) {
-          const id = hash16(match[1]);
-          if (PLACEHOLDER.test(match[1]) || safe.has(id)) continue;
+          const value = match[rule.value || 1];
+          const id = hash16(value);
+          if (PLACEHOLDER.test(value) || safe.has(id) || (rule.generated && !looksGenerated(value))) continue;
           findings.push({ ...hit, safe_id: id, message: row.commit ? `${hit.message} (in history, commit ${row.commit.slice(0, 7)})` : hit.message });
         }
       } else if (rule.re.test(row.text)) {
-        if ((rule.reason || REASON).test(row.text)) warnings.push({ code: "reasoned-exception", path: row.path, line: row.line, message: `${rule.id} allowed with a written reason` });
+        if (gaveReason(rule, row)) warnings.push({ code: "reasoned-exception", path: row.path, line: row.line, message: `${rule.id} allowed with a written reason` });
         else findings.push(hit);
       }
     }

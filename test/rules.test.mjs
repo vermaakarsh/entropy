@@ -44,6 +44,14 @@ describe("secrets", () => {
       ["a.ts", 'const apiKey = process.env.API_KEY ?? "";'],
       ["README.md", "Set the token before you start. A secret is never committed."],
       ["a.ts", 'connect("postgres://user:password@localhost/db")'],
+      ["ci.yml", "url: postgres://postgres:postgres@db/test"],
+      ["ci.yml", "npm_config_build_from_source: true"],
+      ["de.json", '"password": "Passwort"'],
+      ["es.yml", "password: Contraseña"],
+      ["de.properties", "login.password=Kennwort"],
+      ["ci.yml", "token: CODECOV_TOKEN"],
+      ["a.yaml", "imagePullSecret: regcred2024"],
+      ["package.json", '"my-design-token": "^12.10.3"'],
     ];
     for (const [path, text] of fine) assert.deepEqual(hits(path, text), [], `${path}: ${text}`);
   });
@@ -64,6 +72,8 @@ describe("nothing on a line hides behind something else", () => {
     assert.ok(hits("a.ts", j("{ password", ": 'changeme', token", `: '${value}' }`)).includes("assigned-secret"));
     assert.deepEqual(hits("a.ts", j("p.catch((reason: an", "y) => log(reason))")), ["ts-any"]);
     assert.deepEqual(hits("a.ts", j("function f(x: an", "y, reason: string) {}")), ["ts-any"]);
+    assert.deepEqual(hits("a.ts", j('export const reason = "none" as an', "y;")), ["ts-any"]);
+    assert.deepEqual(hits("a.ts", j('window.open("https://x.test/?reason=expired") as an', "y;")), ["ts-any"]);
   });
 
   it("reads the real name of a file that git quotes", () => {

@@ -25,7 +25,7 @@ often the changed part ran. `answers_by` is `person` or `record`, never the syst
 | --- | --- |
 | `min_effect` | Smallest gain worth having, in the metric's own unit: `5` for milliseconds, `0.02` for a 0 to 1 score |
 | `harness` | Every file that decides the score, with its cases. Files the commands name are added for you |
-| `setup` | Makes what git ignores in each copy: installed packages, weights, a build |
+| `setup` | Makes what git ignores in each copy: weights, a build, packages other than `node_modules` |
 | `goal` | `better` (default), or `simpler`: less of our own code and no worse. Use it to remove scaffolding |
 | `min_cases`, `max_attempts` | Fewest independent cases (10), and tries before the exam is worn out (20) |
 
@@ -47,7 +47,7 @@ the gain beats `min_effect`, and the gain beats the noise. The bar rises with ev
 
 | Trap | Defense |
 | --- | --- |
-| Lucky run | Equal runs on both sides, compared as pairs. Never the best run |
+| Lucky run | Equal runs on both sides, compared as pairs. Never the best run. Whole-number scores need more runs |
 | Stuck on a small hill | Five tries without a keep: change the layer, not the wording |
 | Two edits that only work together | Make them one change with one hypothesis |
 | Gaming the number | Pair it with a measure of harm, as the guard |

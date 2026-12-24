@@ -38,6 +38,8 @@ An idea stays open only if it clears **both** parts:
 
 ## Also rejected
 
+- Excusing an old failure by its name. Two review rounds kept finding new ways for a new failure to
+  hide behind an old one. A skip with a written reason does the job in plain sight.
 - A mode that softens a failure. `--draft` returned success on a red tree and was removed.
 - Choosing checks from what is installed, or reading gate rules from the branch under review.
 - Running commands parsed out of CI files.

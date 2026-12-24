@@ -84,6 +84,33 @@ describe("each side runs its own code", () => {
     mkdirSync(join(dir, "node_modules"), { recursive: true });
     symlinkSync("../packages/lib", join(dir, "node_modules/lib"));
   };
+  it("gives the copy its own packages, tools and nested folders, and keeps its writes there", () => {
+    const base = {
+      "packages/tool/package.json": '{"name":"tool","type":"module"}', "packages/tool/bin.js": "#!/usr/bin/env node\nconsole.log(10);\n", "packages/app/keep.txt": "",
+      "eval.mjs": 'import { execFileSync } from "node:child_process";\nimport { mkdirSync, readFileSync, writeFileSync } from "node:fs";\nmkdirSync("node_modules/.tmp", { recursive: true });\nwriteFileSync("node_modules/.tmp/state", "from a copy");\nwriteFileSync("node_modules/dep/generated.js", "from a copy");\nreadFileSync("packages/app/node_modules/nested/i.js");\nconsole.log(Number(execFileSync(process.execPath, ["node_modules/.bin/tool"], { encoding: "utf8" })));\n',
+    };
+    const dir = repo(base, { "packages/tool/bin.js": "#!/usr/bin/env node\nconsole.log(1000);\n" });
+    write(dir, "node_modules/dep/generated.js", "mine");
+    write(dir, "node_modules/.tmp/state", "mine");
+    write(dir, "packages/app/node_modules/nested/i.js", "");
+    mkdirSync(join(dir, "node_modules/.bin"));
+    symlinkSync("../../packages/tool/bin.js", join(dir, "node_modules/.bin/tool"));
+    const r = climb(dir);
+    assert.deepEqual([r.before, r.after, r.verdict], [10, 1000, "REVERT"], r.text);
+    assert.equal(readFileSync(join(dir, "node_modules/dep/generated.js"), "utf8"), "mine");
+    assert.equal(readFileSync(join(dir, "node_modules/.tmp/state"), "utf8"), "mine");
+  });
+
+  it("refuses to measure when an installed package leads back to the checkout", () => {
+    const dir = repo({ "eval.mjs": readKnob, knob: "10" }, { knob: "5" });
+    mkdirSync(join(dir, "node_modules"));
+    mkdirSync(join(dir, "lib"));
+    symlinkSync(join(dir, "lib"), join(dir, "node_modules/lib")); // absolute, so a clone would still point here
+    const r = climb(dir);
+    assert.equal(r.verdict, "INVALID", r.text);
+    assert.match(r.reasons.join(), /setup/);
+  });
+
   it("follows a workspace link to the copy's own package", () => {
     const dir = repo({ ...workspace(10), "eval.mjs": 'import { cost } from "lib";\nconsole.log(cost);\n' }, workspace(1000));
     link(dir);
@@ -93,7 +120,8 @@ describe("each side runs its own code", () => {
     const test = 'import { it } from "node:test";\nimport assert from "node:assert/strict";\nimport { cost } from "lib";\nit("cost stays 10", () => assert.equal(cost, 10));\n';
     const gated = repo({ ...workspace(10), "a.test.mjs": test, ".entropy/gate.json": config() }, workspace(1000));
     link(gated);
-    assert.equal(runNode([GATE, "run", "--cwd", gated]).code, 1, "a new failure was called an old one");
+    const r2 = runNode([GATE, "run", "--cwd", gated]);
+    assert.equal(r2.code, 1, r2.stdout);
   });
 
   it("measures the commit, not what lies in the checkout", () => {

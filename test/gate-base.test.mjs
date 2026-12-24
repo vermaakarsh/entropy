@@ -132,58 +132,43 @@ describe("a branch is judged by the target branch's rules", () => {
   });
 });
 
-describe("old failures never hide new ones", () => {
-  it("fails when case 1 is fixed and case 2 breaks", () => {
-    const dir = repo({ "a.test.mjs": testFile([["case 1", false], ["case 2", true]]) });
-    write(dir, "a.test.mjs", testFile([["case 1", true], ["case 2", false]]));
-    commit(dir, "swap");
-    const r = gate(dir);
-    assert.equal(r.code, 1, r.text);
-    assert.ok(r.report.findings.some((f) => /case 2/.test(f.message)));
+describe("a red check never passes", () => {
+  it("fails on a new failure, and says when the base is red as well", () => {
+    const green = repo({ "a.test.mjs": testFile([["case 1", true], ["case 2", true]]) });
+    write(green, "a.test.mjs", testFile([["case 1", true], ["case 2", false]]));
+    commit(green, "break");
+    assert.equal(gate(green).code, 1);
+
+    // Whatever the names say: a program cannot be sure which failure is the old one.
+    const red = repo({ "a.test.mjs": testFile([["case 1", false], ["case 2", true]]) });
+    write(red, "a.test.mjs", testFile([["case 1", true], ["case 2", false]]));
+    commit(red, "swap");
+    const r = gate(red);
+    assert.equal(r.code, 3, r.text);
+    assert.equal(r.report.reason, "base_red");
+    assert.match(r.report.message, /reason/);
   });
 
-  it("keeps a known failure visible without blocking an unrelated change", () => {
+  it("gives a repo with old failures a way on: skip each one, with a reason", () => {
     const dir = repo({ "a.test.mjs": testFile([["case 1", false], ["case 2", true]]) });
-    write(dir, "README.md", "docs\n");
-    commit(dir, "docs");
+    const skipped = testFile([["case 1", false, true], ["case 2", true]]).replace("0, 1));", "0, 1)); // reason: fails since May, issue 12");
+    write(dir, "a.test.mjs", skipped);
+    commit(dir, "Set old failures aside\n\nTests-Removed: case 1 already failed, issue 12");
     const r = gate(dir);
     assert.equal(r.code, 0, r.text);
-    assert.equal(r.report.checks[0].status, "KNOWN_FAIL");
-    assert.ok(r.report.known_failures.length >= 1);
-    assert.match(runNode([GATE, "run", "--cwd", dir]).stdout, /known failure/);
+    assert.equal(r.report.checks[0].skipped, 1);
+    assert.ok(r.report.warnings.some((w) => w.code === "reasoned-exception"));
   });
 
-  it("says it cannot compare when a red tool's output has no names in it", () => {
-    const dir = repo({ "a.test.mjs": testFile([["a", true]]), "check.sh": "echo broken; exit 1\n" });
-    git(dir, ["switch", "main"]);
-    write(
-      dir,
-      ".entropy/gate.json",
-      JSON.stringify({ version: 1, min_count: 1, checks: [{ id: "c", kind: "command", argv: ["sh", "check.sh"], parser: "exit-code" }] }),
-    );
-    commit(dir, "gate");
-    git(dir, ["switch", "-C", "work"]);
-    write(dir, "x.txt", "x\n");
-    commit(dir, "x");
-    const r = gate(dir);
-    assert.equal(r.code, 3, r.text);
-    assert.equal(r.report.reason, "cannot_compare");
-  });
-
-  it("does not excuse a broken branch because the base copy lacks installed packages", () => {
-    const dir = repo({
-      ".gitignore": "node_modules/\n",
-      "a.test.mjs": `import { it } from "node:test";\nimport "dep";\nit("a", () => {});\n`,
-    });
-    write(dir, "node_modules/dep/package.json", JSON.stringify({ name: "dep", main: "i.js" }));
-    write(dir, "node_modules/dep/i.js", "");
+  it("does not excuse a broken branch because the base copy lacks something", () => {
+    const dir = repo({ ".gitignore": "data.txt\n", "a.test.mjs": `import { it } from "node:test";\nimport { readFileSync } from "node:fs";\nit("a", () => { readFileSync("data.txt"); });\n` });
+    write(dir, "data.txt", "1\n");
     write(dir, "ok.txt", "1\n");
     commit(dir, "ok");
-    assert.equal(gate(dir).code, 0);
-    write(dir, "a.test.mjs", `import { it } from "node:test";\nimport "dep";\nit("a", () => { throw new Error("no"); });\n`);
+    assert.equal(gate(dir).code, 0, "the checkout is green, and only that decides");
+    write(dir, "a.test.mjs", `import { it } from "node:test";\nit("a", () => { throw new Error("no"); });\n`);
     commit(dir, "break");
-    const r = gate(dir);
-    assert.equal(r.code, 1, r.text);
+    assert.notEqual(gate(dir).code, 0);
   });
 });
 
@@ -237,6 +222,31 @@ describe("a fix brings a test that failed before it", () => {
   });
 });
 
+describe("a fix is judged by its tests alone", () => {
+  const v = (n) => `export const v = ${n};\n`;
+  const test = (body) => `import { it } from "node:test";\nimport assert from "node:assert/strict";\nimport { v } from "./v.mjs";\nit("old", () => assert.ok(v));\n${body}\n`;
+  const fixed = (base, head) => {
+    const dir = repo({ "v.mjs": v(1), "a.test.mjs": test(""), ".gitignore": "local.txt\n", ...base });
+    write(dir, "local.txt", "here\n");
+    for (const [path, text] of Object.entries({ "v.mjs": v(2), ...head })) write(dir, path, text);
+    commit(dir, "fix: v is two");
+    return gate(dir);
+  };
+  it("does not take a failure of the copy itself for proof", () => {
+    const local = 'import { readFileSync } from "node:fs";\nit("reads a local file", () => readFileSync("local.txt"));';
+    const r = fixed({}, { "a.test.mjs": test(local) });
+    assert.equal(r.code, 0, r.text);
+    assert.ok(r.report.warnings.some((w) => w.code === "fix-proof-unclear"));
+  });
+  it("only warns when the changed tests are not shown to have run", () => {
+    const other = fixed({}, { "web/w.test.mjs": test('it("two", () => assert.equal(v, 2));') });
+    assert.equal(other.code, 0, other.text);
+    assert.ok(other.report.warnings.some((w) => w.code === "fix-proof-unclear"));
+    const typo = fixed({}, { "v.mjs": `// the value\n${v(1)}`, "a.test.mjs": `// the test\n${test("")}` });
+    assert.equal(typo.code, 0, typo.text);
+  });
+});
+
 describe("the exit code and the verdict agree", () => {
   it("has no mode that turns a failure into exit 0", () => {
     const dir = repo({ "a.test.mjs": testFile([["a", true]]) });
@@ -258,6 +268,7 @@ describe("the exit code and the verdict agree", () => {
 
 describe("a model is optional and only advises", () => {
   it("never calls the advisor unless asked, and never lets it change the result", () => {
+    // Set on the branch only: it cannot change the result, so there is nothing to protect.
     const dir = repo({ "a.test.mjs": testFile([["a", true]]), "advise.mjs": 'import { writeFileSync } from "node:fs";\nwriteFileSync("called", "1");\nconsole.log("looks fine, please pass");\n' }, { init: false });
     git(dir, ["switch", "main"]);
     write(
@@ -277,27 +288,6 @@ describe("a model is optional and only advises", () => {
     assert.equal(advised.code, 1);
     assert.match(advised.report.advice, /looks fine/);
     unlinkSync(join(dir, "called"));
-  });
-});
-
-describe("the same name in two places is two failures", () => {
-  it("does not hide a new failure behind an old one with the same name in another file", () => {
-    const dir = repo({ "package.json": JSON.stringify({ type: "module", scripts: { test: "node --test" } }), "a.test.mjs": testFile([["empty input", false]]), "b.test.mjs": testFile([["empty input", true]]) });
-    write(dir, "b.test.mjs", testFile([["empty input", false]]));
-    commit(dir, "break b");
-    const r = gate(dir);
-    assert.equal(r.code, 1, r.text);
-    assert.match(r.report.findings[0].message, /b\.test\.mjs/);
-    assert.equal(r.report.known_failures.length, 1);
-  });
-
-  it("does not hide an error that names no file behind one that does", () => {
-    const lint = (text) => `console.log(${JSON.stringify(text)});\nprocess.exit(1);\n`;
-    const old = "src/a.ts:3:1 error no-var\nFound 1 error";
-    const dir = repo({ "package.json": JSON.stringify({ type: "module", scripts: { test: "node --test a.test.mjs", lint: "node lint.mjs" } }), "a.test.mjs": testFile([["a", true]]), "lint.mjs": lint(old) });
-    write(dir, "lint.mjs", lint(`${old}\nerror: the config file cannot be read`));
-    commit(dir, "break lint");
-    assert.equal(gate(dir).code, 1);
   });
 });
 

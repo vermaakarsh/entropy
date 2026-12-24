@@ -14,10 +14,10 @@ Run `node .entropy/gate.mjs run`. It finds the branch this one merges into, or a
 
 | Exit | Meaning | Do |
 | --- | --- | --- |
-| 0 | PASS for this exact tree | Review. Mention any known failures it lists |
+| 0 | PASS for this exact tree | Review. Read its warnings first |
 | 1 | FAIL | Fix first. Spend no review effort on it |
 | 2 | could not decide | If the gate is red, error, or inconclusive, stop and repair the check |
-| 3 | base already red, cannot compare | Repair the base, or ask the owner |
+| 3 | the base is red as well | Repair it, or skip each old failure with a reason |
 
 Do not repeat what the gate decides. Oversized files are `WARN`, not a finding.
 

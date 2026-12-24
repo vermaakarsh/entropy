@@ -74,11 +74,13 @@ function tCritical(alpha, df) {
 export const alphaFor = (attempt) => 0.05 / (attempt * (attempt + 1));
 
 /** Lower end of a one-sided range for the mean gain over repeated runs. */
-export function runBound(gains, alpha) {
+export function runBound(gains, alpha, repeats = false) {
   if (gains.length < 2) return -Infinity;
   const m = mean(gains);
   const sd = Math.sqrt(gains.reduce((a, g) => a + (g - m) ** 2, 0) / (gains.length - 1));
-  return sd === 0 ? m : m - (tCritical(alpha, gains.length - 1) * sd) / Math.sqrt(gains.length);
+  // Equal gains can be luck, unless each side was seen to give one and the same number every time.
+  if (sd === 0) return repeats ? m : -Infinity;
+  return m - (tCritical(alpha, gains.length - 1) * sd) / Math.sqrt(gains.length);
 }
 
 /** The same for paired cases, resampling whole source items so that copies count once. */
@@ -88,7 +90,8 @@ export function caseBound(gains, groups, alpha, rounds = 2000) {
     const item = groups?.[id] ?? id;
     byItem.set(item, [...(byItem.get(item) || []), gain]);
   }
-  const items = [...byItem.values()];
+  // One number per source item. A copy adds nothing to the gain or to the evidence.
+  const items = [...byItem.values()].map(mean);
   let seed = 20261224;
   const next = () => {
     seed = (seed + 0x6d2b79f5) | 0;
@@ -99,13 +102,12 @@ export function caseBound(gains, groups, alpha, rounds = 2000) {
   const means = [];
   for (let r = 0; r < rounds; r++) {
     let total = 0;
-    let n = 0;
-    for (let i = 0; i < items.length; i++) for (const g of items[Math.floor(next() * items.length)]) (total += g), n++;
-    means.push(total / n);
+    for (let i = 0; i < items.length; i++) total += items[Math.floor(next() * items.length)];
+    means.push(total / items.length);
   }
   means.sort((a, b) => a - b);
   // Resampling is too generous with few items, so the stricter of the two bounds counts.
-  return { bound: Math.min(means[Math.floor(alpha * rounds)], runBound(items.map(mean), alpha)), independent: items.length };
+  return { gain: mean(items), bound: Math.min(means[Math.floor(alpha * rounds)], runBound(items, alpha, true)), independent: items.length };
 }
 
 export function judge({ mean: gain, bound, minEffect, goal = "better", simpler = false, independent = null, minCases = 0 }) {
@@ -172,10 +174,11 @@ function compare(sides, spec, alpha, sameIsFine) {
   if (all[0].cases) {
     const at = (list, id) => mean(list.map((m) => m.cases[id]));
     const gains = Object.fromEntries(Object.keys(all[0].cases).map((id) => [id, sign * (at(sides.after, id) - at(sides.before, id))]));
-    return { before, after, gain: mean(Object.values(gains)), ...caseBound(gains, all[0].groups, alpha) };
+    return { before, after, ...caseBound(gains, all[0].groups, alpha) };
   }
   const gains = sides.after.map((m, i) => sign * (m.value - sides.before[i].value));
-  return { before, after, gain: mean(gains), bound: runBound(gains, alpha), independent: null };
+  const repeats = [sides.before, sides.after].every((list) => new Set(list.map((m) => m.value)).size === 1);
+  return { before, after, gain: mean(gains), bound: runBound(gains, alpha, repeats), repeats, independent: null };
 }
 
 // ------------------------------------------------------------------------- log
@@ -252,7 +255,7 @@ export async function climb(spec, { cwd, specPath }) {
     writeRow(log, row);
 
     const alpha = alphaFor(attempt);
-    const copy = (commit, body) => withCopy(top, commit, spec.setup, (dir, env) => body({ dir, env }));
+    const copy = (commit, body) => withCopy(top, commit, { setup: spec.setup, commands: [spec.metric, spec.guard, ...(spec.held_out ? [spec.held_out] : [])] }, (dir, env) => body({ dir, env }));
     await copy(base, (before) => copy(head, async (after) => {
       const main = compare(await measureBoth(before, after, spec.metric, spec), spec, alpha, spec.goal === "simpler");
       Object.assign(result, main, { attempt });
@@ -266,7 +269,7 @@ export async function climb(spec, { cwd, specPath }) {
       const guard = await runArgv(spec.guard, { cwd: after.dir, env: after.env, timeoutMs: spec.timeout_ms || 600_000 });
       if (guard.code !== 0) return Object.assign(result, { reasons: [`the guard failed: ${guard.timedOut ? "it ran out of time" : errorLine(guard)}`], verdict: "REVERT" });
       const { verdict, reason } = judge({ mean: main.gain, bound: main.bound, minEffect: spec.min_effect, goal: spec.goal, simpler: removesMoreThanItAdds(top, base, head), independent: main.independent, minCases: spec.min_cases ?? 10 });
-      if (verdict === "KEEP" && main.independent === null && spec.runs < 20 && main.bound !== main.gain) result.warnings.push(`provisional: ${spec.runs} noisy runs show it was not worse, not that it is proven`);
+      if (verdict === "KEEP" && main.independent === null && spec.runs < 20 && !main.repeats) result.warnings.push(`provisional: ${spec.runs} noisy runs show it was not worse, not that it is proven`);
       return Object.assign(result, { verdict, reasons: [reason] });
     }));
   } catch (err) {

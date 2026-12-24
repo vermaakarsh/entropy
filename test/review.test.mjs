@@ -250,6 +250,86 @@ describe("nothing slips between the rounds", () => {
   });
 });
 
+describe("the ledger survives ordinary git work", () => {
+  const as = (dir, name, message) => (git(dir, ["add", "-A"]), git(dir, ["-c", `user.name=${name}`, "-c", `user.email=${name}@example.test`, "commit", "-m", message]));
+  it("knows every author of the change, whoever commits the ledger", () => {
+    const dir = repo();
+    firstRound(dir);
+    const id = idIn(record(dir, { verdict: "CHANGES", findings: [blocker()] }).text);
+    as(dir, "Rita", "ledger");
+    const answer = (by) => record(dir, { answers: [{ id, status: "disproved", evidence: "Ran it, the total is 0", by }] }).text;
+    assert.match(answer("Entropy Test"), /someone other than the author/);
+    assert.doesNotMatch(answer("Rita"), /someone other than the author/);
+  });
+
+  it("keeps an open blocker when the branch is squashed", () => {
+    const dir = repo();
+    firstRound(dir);
+    record(dir, { verdict: "CHANGES", findings: [blocker()] });
+    save(dir, "ledger");
+    git(dir, ["reset", "--soft", "main"]);
+    git(dir, ["commit", "-m", "squashed", "--date", "2031-01-01T00:00:00Z"]);
+    const r = run(dir, "review");
+    assert.equal(r.code, 1, r.text);
+    assert.match(r.text, /open_findings/);
+  });
+
+  it("takes as a fix only a later commit that changes the code", () => {
+    const dir = repo();
+    firstRound(dir);
+    const id = idIn(record(dir, { verdict: "CHANGES", findings: [blocker({ severity: "SHOULD-FIX", proof: undefined })] }).text);
+    const fixed = (evidence) => record(dir, { answers: [{ id, status: "fixed", evidence }] }).text;
+    const ledgerOnly = save(dir, "ledger");
+    assert.match(fixed(ledgerOnly), /has not changed/);
+    edit(dir, 4);
+    assert.match(fixed(ledgerOnly), /changes no code/);
+    fixed("HEAD");
+    assert.match(readFileSync(join(dir, ".entropy/review.jsonl"), "utf8"), new RegExp(`"evidence":"${git(dir, ["rev-parse", "HEAD"]).trim()}"`), "HEAD moves, so the hash is stored");
+  });
+
+  it("lets a later approval stand only if it came after the rejection", () => {
+    const dir = repo();
+    const ledger = join(dir, ".entropy/review.jsonl");
+    firstRound(dir);
+    const rejected = record(dir, { verdict: "CHANGES", findings: [blocker()] });
+    const rita = readFileSync(ledger, "utf8");
+    unlinkSync(ledger);
+    firstRound(dir);
+    record(dir, { verdict: "APPROVE", findings: [], by: "Bob" });
+    writeFileSync(ledger, rita + readFileSync(ledger, "utf8").replace(/"at":"20\d\d-\d\d-\d\dT[\d:.]+Z"/g, `"at":"${rita.match(/"type":"round".*?"at":"([^"]+)"/)[1]}"`));
+    const r = record(dir, { answers: [{ id: idIn(rejected.text), status: "disproved", evidence: "Ran it, the total is 0", by: "Olga" }] });
+    assert.equal(r.code, 1, r.text);
+    assert.match(r.text, /changes_requested/);
+  });
+
+  it("can answer a finding whose round was dropped in another clone", () => {
+    const dir = repo();
+    const ledger = join(dir, ".entropy/review.jsonl");
+    firstRound(dir);
+    const before = readFileSync(ledger, "utf8");
+    const id = idIn(record(dir, { verdict: "CHANGES", findings: [blocker()] }).text);
+    const rita = readFileSync(ledger, "utf8").slice(before.length);
+    writeFileSync(ledger, before);
+    const fix = edit(dir, 6);
+    green(dir);
+    start(dir);
+    writeFileSync(ledger, readFileSync(ledger, "utf8") + rita);
+    const r = record(dir, { answers: [{ id, status: "fixed", evidence: fix }] });
+    assert.doesNotMatch(r.text, /undefined|gate_broke/);
+    assert.match(readFileSync(ledger, "utf8"), /"status":"fixed"/);
+  });
+
+  it("lets a note come back as a blocker once there is proof", () => {
+    const dir = repo();
+    firstRound(dir);
+    record(dir, { verdict: "APPROVE", findings: [blocker({ severity: "NOTE", proof: undefined })] });
+    edit(dir, 5);
+    green(dir);
+    start(dir);
+    assert.match(record(dir, { verdict: "CHANGES", findings: [blocker()] }).text, /reopens/);
+  });
+});
+
 describe("an approval says who looked and at what", () => {
   it("refuses a bare verdict, the author's own, and a round on uncommitted work", () => {
     const dir = repo();
@@ -321,7 +401,9 @@ describe("the pull request text stands on its own", () => {
       "| Question | Proposed | Answer |\n| --- | --- | --- |\n| Use a \\| b? | yes | |",
       "  | Question | Proposed | Answer |\n  | --- | --- | --- |\n  | Round up? | yes | |",
       "- Round up? Yes, probably.",
-    ]) assert.match(check(table(blank)).text, /nobody has answered|not a table/, blank);
+      "| Question | Proposed | Answer, and by whom |\n| --- | --- | --- |",
+      "| # | Question | Proposed | Answer |\n| --- | --- | --- | --- |\n| 1 | Round up? | yes | |",
+    ]) assert.match(check(table(blank)).text, /nobody has answered|not a table|no rows/, blank);
     for (const fine of ["None", "None.", "| Question | Proposed | Answer |\n| --- | --- | --- |\n| Round up? | yes | yes, owner", "| Question | Proposed | Answer |\r\n| --- | --- | --- |\r\n| Use a \\| b? | yes | a, owner |"]) {
       assert.equal(check(table(fine)).code, 0, `${fine}\n${check(table(fine)).text}`);
     }

@@ -164,7 +164,8 @@ describe("the arithmetic", () => {
   it("uses the small-sample bound, not 1.96", () => {
     // gains 1, 2, 3: mean 2, sd 1, one-sided t(0.95, 2) = 2.920
     assert.ok(Math.abs(runBound([1, 2, 3], 0.05) - (2 - 2.92 / Math.sqrt(3))) < 0.01);
-    assert.equal(runBound([2, 2, 2], 0.05), 2);
+    assert.equal(runBound([2, 2, 2], 0.05, true), 2, "a metric shown to repeat exactly has no noise");
+    assert.equal(runBound([2, 2, 2], 0.05), -Infinity, "three equal gains from a noisy metric may be luck");
     assert.ok(runBound([1, 2, 3], 0.05 / 4) < runBound([1, 2, 3], 0.05), "more attempts must raise the bar");
   });
 
@@ -176,6 +177,10 @@ describe("the arithmetic", () => {
     assert.equal(grouped.independent, 2);
     assert.ok(grouped.bound < caseBound(gains, null, 0.05).bound);
     assert.equal(caseBound(gains, null, 0.05).bound, caseBound(gains, null, 0.05).bound, "same input, same answer");
+    // One item copied 30 times gains 1; eleven others gain nothing.
+    const copied = { ...Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`c${i}`, 1])), ...Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`o${i}`, 0])) };
+    const source = Object.fromEntries(Object.keys(copied).map((id) => [id, id[0] === "c" ? "one" : id]));
+    assert.ok(Math.abs(caseBound(copied, source, 0.05).gain - 1 / 12) < 1e-9, "a copy must not add to the gain");
   });
 
   it("rarely keeps a change that does nothing, however few the cases", () => {

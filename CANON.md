@@ -4,7 +4,7 @@ Each rule names what holds it. "Judgement" is an honest answer, and a gap you ca
 
 1. Trust structure and types first, checks second, prose last. Held by: judgement
 2. A program decides. A model may advise, only when asked, and never changes the result. Held by: `advise`
-3. A check that could not look is an error, never a pass. Held by: `base_unreadable`, `no_units`, `tool_missing`
+3. A check that is red, or could not look, is never a pass. Held by: `base_red`, `base_unreadable`, `no_units`
 4. A change never edits its own judge. Held by: `gate-changed`, `climb.mjs`
 5. A result covers one exact version. Any later edit makes it stale. Held by: `tree_changed`, `gate_stale`, `stale_review`
 6. A check or a test counts only after it has failed for the right reason. Held by: `vacuous-fix`, `unproven_rule`
