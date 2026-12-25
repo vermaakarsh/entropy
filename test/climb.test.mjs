@@ -75,14 +75,19 @@ describe("climb measures both versions itself", () => {
   });
 
   it("keeps a simpler version that is no worse", () => {
-    const base = { "extra.mjs": "// a\n// b\n// c\n" };
+    // Prints how often the part that is removed was used, as a removal needs.
+    const counted = { "eval.mjs": 'import { existsSync, readFileSync } from "node:fs";\nconsole.log(JSON.stringify({ value: Number(readFileSync("knob.json", "utf8")), activations: existsSync("extra.mjs") ? 3 : 0 }));\n' };
+    const base = { "extra.mjs": "// a\n// b\n// c\n", ...counted };
     const dir = repo(10.2, { base });
     git(dir, ["rm", "-q", "extra.mjs"]);
     save(dir, "delete");
-    assert.equal(climb(dir, { goal: "simpler" }).verdict, "KEEP");
+    const kept = climb(dir, { goal: "simpler" });
+    assert.equal(kept.verdict, "KEEP", kept.text);
+    assert.match(kept.reasons.join(), /extra\.mjs -3/, "a reader sees what made it simpler");
     assert.equal(climb(repo(12, { base }), { goal: "simpler" }).verdict, "REVERT");
-    const same = (metric) => {
-      const d = repo(10, { base: { ...base, ...metric } });
+    const plain = 'import { readFileSync } from "node:fs";\nconsole.log(Number(readFileSync("knob.json", "utf8")));\n';
+    const same = (metric, knob = 10) => {
+      const d = repo(knob, { base: { ...base, "eval.mjs": plain, ...metric } });
       git(d, ["rm", "-q", "extra.mjs"]);
       save(d, "delete");
       return climb(d, { goal: "simpler" });
@@ -90,6 +95,11 @@ describe("climb measures both versions itself", () => {
     const unshown = same({});
     assert.deepEqual([unshown.verdict, unshown.code], ["INCONCLUSIVE", 3], "nothing shows that the exam used the removed part");
     assert.match(unshown.reasons.join(), /activations/);
+    const differs = same({}, 10.2);
+    assert.deepEqual([differs.verdict, differs.code], ["INCONCLUSIVE", 3], "scores that differ do not show it either");
+    const noisy = same({ "eval.mjs": 'import { readFileSync } from "node:fs";\nconsole.log(Number(readFileSync("knob.json", "utf8")) + (process.pid % 7) / 1000);\n' });
+    assert.equal(noisy.verdict, "INCONCLUSIVE", noisy.text);
+    assert.match(noisy.reasons.join(), /activations/);
     const shown = same({ "eval.mjs": 'import { existsSync } from "node:fs";\nconsole.log(JSON.stringify({ value: 7, activations: existsSync("extra.mjs") ? 3 : 0 }));\n' });
     assert.equal(shown.verdict, "KEEP", "identical scores are the best outcome of a removal");
     assert.doesNotMatch(shown.warnings.join(), /noisy/, "six equal results are not noisy");
@@ -121,10 +131,11 @@ describe("simpler means less code to look after", () => {
   });
 
   it("counts settings and any language, and says what it counted", () => {
-    const change = (path, before, after) => climb(repo(9.9, { base: { [path]: before }, head: { [path]: after } }), { goal: "simpler" });
+    const used = { "eval.mjs": 'import { readFileSync } from "node:fs";\nconsole.log(JSON.stringify({ value: Number(readFileSync("knob.json", "utf8")), activations: 5 }));\n' };
+    const change = (path, before, after) => climb(repo(9.9, { base: { ...used, [path]: before }, head: { [path]: after } }), { goal: "simpler" });
     const lines = (n) => "x\n".repeat(n);
     for (const path of ["tools/tools.json", "src/a.cpp", "Makefile"]) assert.equal(change(path, lines(30), lines(5)).verdict, "KEEP", path);
-    const grown = climb(repo(9.9, { base: { "a.mjs": lines(9) }, head: { "a.mjs": lines(6), "tools.json": lines(150) } }), { goal: "simpler" });
+    const grown = climb(repo(9.9, { base: { ...used, "a.mjs": lines(9) }, head: { "a.mjs": lines(6), "tools.json": lines(150) } }), { goal: "simpler" });
     assert.equal(grown.verdict, "INVALID");
     assert.match(grown.reasons.join(), /tools\.json \+150.*a\.mjs -3/);
   });
@@ -137,6 +148,14 @@ describe("simpler means less code to look after", () => {
     const r = climb(removed);
     assert.equal(r.verdict, "KEEP", r.text);
     assert.match(r.warnings.join(), /no longer runs/);
+    const some = (value, list) => list.map((activations) => parseMeasure(JSON.stringify({ value, activations })));
+    assert.equal(compare({ before: some(50, [2, 0, 1]), after: some(50.1, [0, 0, 0]) }, { direction: "lower", goal: "simpler" }, 0.025, true).shown, true, "a part used now and then did run");
+    const rare = compare({ before: some(50, [2, 0, 1]), after: some(10, [0, 0, 0]) }, { direction: "lower" }, 0.025, false);
+    assert.equal(rare.stopped, true);
+    assert.match(rare.rarely, /2 of 3 runs/);
+    const after = compare({ before: some(50, [0, 0, 0]), after: some(10, [0, 4, 0]) }, { direction: "lower" }, 0.025, false);
+    assert.match(after.rarely, /1 of 3 runs/);
+    assert.throws(() => compare({ before: some(50, [0, 0, 0]), after: some(50, [0, 0, 0]) }, { direction: "lower", goal: "simpler" }, 0.025, true), /never ran before/);
     const m = (value, activations) => [1, 2, 3].map(() => parseMeasure(JSON.stringify({ value, activations })));
     assert.throws(() => compare({ before: m(50, 0), after: m(10, 0) }, { direction: "lower" }, 0.025, false), /never ran/);
     assert.throws(() => compare({ before: m(50, undefined), after: m(10, 0) }, { direction: "lower" }, 0.025, false), /never ran/);

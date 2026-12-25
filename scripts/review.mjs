@@ -31,22 +31,37 @@ const isAncestor = (cwd, a, b) => {
 };
 /** "Ann <ann@example.org>" as a name and an address, in lower case. */
 const person = (who) => [who.replace(/<[^>]*>/, ""), /<([^>]*)>/.exec(who)?.[1] || ""].map((p) => p.trim().toLowerCase()).filter(Boolean);
+/** Did a person decide anything in this merge? Git makes it again by itself and shows what differs. */
+function mergeHasEdits(cwd, id, parents, paths) {
+  const show = (how) => git(cwd, ["-c", "log.showSignature=false", "show", how, "--no-ext-diff", "--format=", id, ...paths]).trim() !== "";
+  if (parents.split(" ").length > 2) return show("--cc");
+  try {
+    return show("--remerge-diff");
+  } catch {
+    return show("--cc"); // before git 2.35: also says yes when both sides changed lines close together
+  }
+}
 /** Who wrote the change, and where. Merging the target in is not writing, unless the merge has edits of its own. */
 function authorsOf(cwd, base) {
   const paths = ["--", ":/", ...LEDGERS.map((l) => `:(exclude,top)${l}`)];
-  const quiet = ["-c", "log.showSignature=false"];
-  const commits = git(cwd, [...quiet, "log", "--format=%H%x1f%P%x1f%an <%ae>%x1f%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x1e)", `${base.commit}..HEAD`, ...paths]).split("\n").filter(Boolean).map((l) => l.split("\x1f"));
+  const list = (...which) => git(cwd, ["-c", "log.showSignature=false", "log", "--format=%H%x1f%P%x1f%an <%ae>%x1f%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x1e)", ...which]).split("\n").filter(Boolean).map((l) => l.split("\x1f"));
+  const range = `${base.commit}..HEAD`;
+  // Given paths, git leaves out a merge that took one side whole, so merges are listed without them.
+  const commits = [...list("--no-merges", "--full-history", range, ...paths), ...list("--merges", range)];
   return commits.flatMap(([id, parents, who, helpers]) => {
-    if (parents.includes(" ") && !git(cwd, [...quiet, "show", "--cc", "--no-ext-diff", "--format=", id, ...paths]).trim()) return [];
+    if (parents.includes(" ") && !mergeHasEdits(cwd, id, parents, paths)) return [];
     return [who, ...helpers.split("\x1e").filter(Boolean)].map((w, i) => ({ names: person(w), where: `${i ? "a co-author" : "the author"} of ${id.slice(0, 7)}` }));
   });
 }
+/** Every name in `by`, which may list several readers. "Model, fresh context" is one name. */
+const readers = (by) => [by, ...by.split(/\s*(?:,(?!\s*fresh context\b)|;|&|\band\b)\s*/i)].flatMap(person);
 /** Names are taken on trust, but the plainest ways of approving your own work are refused. Says why, or nothing. */
 function notOutside(by, authors) {
   if (!text(by, 2)) return "nobody is named";
-  if (person(by).some((p) => ["me", "myself", "self", "author", "the author"].includes(p))) return `"${by}" names nobody`;
-  const wrote = authors.find((a) => person(by).some((p) => a.names.includes(p)));
-  return wrote ? `${by} is ${wrote.where}, so someone else must review` : "";
+  if (readers(by).some((p) => ["me", "myself", "self", "author", "the author"].includes(p))) return `"${by}" names nobody`;
+  const wrote = authors.find((a) => readers(by).some((p) => a.names.includes(p)));
+  const again = wrote?.where.startsWith("a co-author") ? `. A fresh context of the same model signs as "<model>, fresh context"` : "";
+  return wrote ? `${by} is ${wrote.where}, so someone else must review${again}` : "";
 }
 const outsider = (by, authors) => !notOutside(by, authors);
 const same = (a, b) => a.class === b.class && a.path === b.path && a.claim.trim().toLowerCase() === b.claim.trim().toLowerCase();

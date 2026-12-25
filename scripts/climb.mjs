@@ -120,7 +120,7 @@ export function judge({ mean: gain, bound, minEffect, goal = "better", simpler =
   if (goal === "simpler") {
     if (gain <= -minEffect) return { verdict: "REVERT", reason: "simpler, but worse by more than min_effect" };
     if (bound <= -minEffect) return { verdict: "INCONCLUSIVE", reason: "cannot rule out a loss as large as min_effect" };
-    return simpler ? { verdict: "KEEP", reason: "simpler and no worse" } : { verdict: "INVALID", reason: `goal is simpler, but the change does not remove more lines than it adds (${counted || "nothing counted"}; tests, docs, lockfiles and data do not count)` };
+    return simpler ? { verdict: "KEEP", reason: `simpler and no worse (${counted})` } : { verdict: "INVALID", reason: `goal is simpler, but the change does not remove more lines than it adds (${counted || "nothing counted"}; tests, docs, lockfiles and data do not count)` };
   }
   if (gain <= -minEffect) return { verdict: "REVERT", reason: "worse by at least min_effect" };
   if (gain < minEffect) return { verdict: "INCONCLUSIVE", reason: "the gain is smaller than min_effect" };
@@ -170,29 +170,34 @@ export function compare(sides, spec, alpha, sameIsFine) {
   const flat = (m) => JSON.stringify(m.cases ? Object.entries(m.cases).sort() : m.value);
   const constant = (list) => new Set(list.map(flat)).size === 1;
   const same = constant(all);
-  // A removal stops something from running, so there the part must have run before instead.
-  const ran = (list) => list.every((m) => m.activations > 0);
-  const idle = (list) => list.some((m) => m.activations === 0);
+  // A part may be used in some runs only, so all runs of a side are asked together.
+  const used = (list) => list.filter((m) => m.activations > 0).length;
+  const idle = (list) => !used(list) && list.some((m) => m.activations === 0);
   const never = (where) => invalid(`the changed part never ran ${where}, so this exam says nothing about it`);
-  const stopped = idle(sides.after) && ran(sides.before);
+  // A removal stops something from running, so there the part must have run before instead.
+  const shown = used(sides.before) > 0;
+  const stopped = idle(sides.after) && shown;
   if (spec.goal === "simpler" && idle(sides.before)) throw never("before the change");
   if (spec.goal !== "simpler" && idle(sides.after) && !stopped) throw never("after the change");
+  const asked = spec.goal === "simpler" || stopped ? sides.before : sides.after;
+  const rarely = used(asked) && used(asked) < asked.length ? `the changed part was used in only ${used(asked)} of ${asked.length} runs; more cases per run would test it better` : "";
   if (same && !sameIsFine) throw invalid("the change never reached the run: both sides gave identical results");
   const before = median(sides.before.map((m) => m.value));
   const after = median(sides.after.map((m) => m.value));
-  if (same) return { before, after, stopped, same, repeats: true, shown: ran(sides.before), gain: 0, bound: 0, independent: all[0].cases ? perItem(all[0].cases, all[0].groups).length : null };
+  const facts = { before, after, stopped, shown, rarely };
+  if (same) return { ...facts, repeats: true, gain: 0, bound: 0, independent: all[0].cases ? perItem(all[0].cases, all[0].groups).length : null };
   // Two values are the least a noisy metric can have. This is how often both sides would look steady.
   const repeats = constant(sides.before) && constant(sides.after);
   const luck = repeats ? 0.25 ** sides.after.length : 1;
   const score = (m) => (m.cases ? mean(perItem(m.cases, all[0].groups)) : m.value);
   const byRun = sides.after.map((m, i) => sign * (score(m) - score(sides.before[i])));
   const overRuns = runBound(byRun, alpha, luck);
-  if (!all[0].cases) return { before, after, stopped, gain: mean(byRun), bound: overRuns, repeats, independent: null };
+  if (!all[0].cases) return { ...facts, gain: mean(byRun), bound: overRuns, repeats, independent: null };
   const at = (list, id) => mean(list.map((m) => m.cases[id]));
   const gains = Object.fromEntries(Object.keys(all[0].cases).map((id) => [id, sign * (at(sides.after, id) - at(sides.before, id))]));
   const overCases = caseBound(gains, all[0].groups, alpha);
   // Noise can sit between cases or move a whole run. The gain has to clear both.
-  return { before, after, stopped, repeats, ...overCases, bound: Math.min(overCases.bound, overRuns) };
+  return { ...facts, repeats, ...overCases, bound: Math.min(overCases.bound, overRuns) };
 }
 
 // ------------------------------------------------------------------------- log
@@ -240,8 +245,11 @@ function countLines(top, base, head) {
   return { simpler: files.reduce((n, f) => n + f.net, 0) < 0, counted: largest.map((f) => `${f.path} ${f.net > 0 ? "+" : ""}${f.net}`).join(", ") };
 }
 
-// Files that decide which Python or Node packages are installed. Cargo and Go fetch their own for each copy.
-const PACKAGES = /(?:^|\/)(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|bun\.lockb|pyproject\.toml|setup\.(?:py|cfg)|Pipfile|environment\.ya?ml|(?:requirements|constraints)[^/]*\.(?:txt|in)|requirements\/[^/]+|(?!Cargo\.)[^/]+\.lock)$/;
+// Files that decide which Python or Node packages are installed, known by parts of their names.
+// Cargo and Go fetch their own for each copy.
+const PACKAGES = /(?:^|\/)(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-(?:lock|workspace)\.yaml|bun\.lockb|pyproject\.toml|setup\.(?:py|cfg)|Pipfile|pixi\.toml|pylock[^/]*\.toml|environment\.ya?ml|[^/]*conda[^/]*\.ya?ml|[^/]*(?:requirement|constraint)[^/]*\.(?:txt|in)|[^/]*requirements\/.+\.(?:txt|in)|(?!Cargo\.)[^/]+\.lock)$/i;
+// Any other list, known by what it holds: a pinned package on a line of its own, or conda's key.
+const LISTED = [[/\.(?:txt|in)$/, /^[\w.-]+(?:\[[\w,-]+\])?\s*[=~]=\s*\d[\w.*]*\s*(?:[;#\\].*)?$/m], [/env[^/]*\.ya?ml$/i, /^dependencies:/m]];
 
 const parsed = (text) => {
   try {
@@ -266,7 +274,8 @@ function changedPackages(top, base, head) {
       return "";
     }
   };
-  return git(top, ["diff", "--name-only", "--no-renames", "-z", base, head]).split("\0").filter((p) => PACKAGES.test(p)).find((p) => installs(p, read(base, p)) !== installs(p, read(head, p)));
+  const lists = (p) => PACKAGES.test(p) || LISTED.some(([name, line]) => name.test(p) && (line.test(read(base, p)) || line.test(read(head, p))));
+  return git(top, ["diff", "--name-only", "--no-renames", "-z", base, head]).split("\0").filter(Boolean).filter(lists).find((p) => installs(p, read(base, p)) !== installs(p, read(head, p)));
 }
 
 export async function climb(spec, { cwd, specPath }) {
@@ -318,9 +327,10 @@ export async function climb(spec, { cwd, specPath }) {
       // Last, so that whatever the guard writes cannot change what was measured.
       const guard = await runArgv(spec.guard, { cwd: after.dir, env: after.env, timeoutMs: spec.timeout_ms || 600_000 });
       if (guard.code !== 0) return Object.assign(result, { reasons: [`the guard failed: ${guard.timedOut ? "it ran out of time" : errorLine(guard)}`], verdict: "REVERT" });
+      if (main.rarely) result.warnings.push(main.rarely);
       if (main.stopped && spec.goal !== "simpler") result.warnings.push("the changed part no longer runs after the change; right for a removal, a fault in anything else");
       const { verdict, reason } = judge({ mean: main.gain, bound: main.bound, minEffect: spec.min_effect, goal: spec.goal, ...countLines(top, base, head), independent: main.independent, minCases: spec.min_cases ?? 10 });
-      if (verdict === "KEEP" && main.same && !main.shown) return Object.assign(result, { verdict: "INCONCLUSIVE", reasons: ['every result was the same, and nothing shows that the exam used the removed part; let the metric print how often it ran, as {"value": 7, "activations": 12}'] });
+      if (verdict === "KEEP" && spec.goal === "simpler" && !main.shown) return Object.assign(result, { verdict: "INCONCLUSIVE", reasons: ['nothing shows that the exam used the part that was made simpler; let the metric print how often it ran, as {"value": 7, "activations": 12}'] });
       if (verdict === "KEEP" && main.independent === null && spec.runs < 20 && !main.repeats) result.warnings.push(`provisional: ${spec.runs} noisy runs show it was not worse, not that it is proven`);
       return Object.assign(result, { verdict, reasons: [verdict === "INCONCLUSIVE" && main.bound === -Infinity ? `equal results can still be luck; ${moreRuns(alpha)}` : reason] });
     }));

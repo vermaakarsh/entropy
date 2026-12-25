@@ -19,16 +19,16 @@ model or a harness, print one line of JSON with a score per case instead:
 ```
 
 `groups` names the source item each case came from, so copies count once. `activations` says how
-often the changed part ran. A removal needs it: the part must have run before, or the exam says nothing
-about it. A plain number becomes `{ "value": 7, "activations": 12 }`. `answers_by` is `person` or
-`record`, never the system itself.
+often the changed part ran. The goal `simpler` needs it: the part must have run before, or the exam says
+nothing about it, and without a count the answer is INCONCLUSIVE at best. A plain number becomes
+`{ "value": 7, "activations": 12 }`. `answers_by` is `person` or `record`, never the system itself.
 
 | Setting | Meaning |
 | --- | --- |
 | `min_effect` | Smallest gain worth having, in the metric's own unit: `5` for milliseconds, `0.02` for a 0 to 1 score |
 | `harness` | Every file that decides the score, with its cases. Files the commands name are added for you |
 | `setup` | Makes what git ignores in each copy: weights, a build, Python packages, which go into an environment of the copy's own. `node_modules` is cloned first. Needed when the change may alter dependencies |
-| `goal` | `better` (default), or `simpler`: fewer lines in the files people look after, and no worse. Use it to remove scaffolding. Every file counts but tests, docs, lockfiles, data and generated code |
+| `goal` | `better` (default), or `simpler`: fewer lines in the files people look after, and no worse. Use it to remove scaffolding. Every file counts but tests, docs, lockfiles, data and generated code, and KEEP names what it counted |
 | `min_cases`, `max_attempts` | Fewest independent cases (10), and tries before the exam is worn out (20) |
 
 ## Before the first try

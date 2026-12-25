@@ -320,6 +320,46 @@ describe("the ledger survives ordinary git work", () => {
     assert.equal(ok.code, 0, ok.text);
   });
 
+  it("tells a clean merge from an edit by what git itself would have made", () => {
+    const merged = (mine, theirs, solve) => {
+      const dir = repo();
+      const lines = (a, c) => `export const a = ${a};\n// between\nexport const c = ${c};\n`;
+      git(dir, ["switch", "-q", "main"]);
+      write(dir, "near.mjs", lines(1, 1));
+      save(dir, "near");
+      git(dir, ["switch", "-q", "-C", "work"]);
+      write(dir, "near.mjs", mine(lines));
+      save(dir, "mine");
+      git(dir, ["switch", "-q", "main"]);
+      write(dir, "near.mjs", theirs(lines));
+      save(dir, "theirs");
+      git(dir, ["switch", "-q", "work"]);
+      const as = ["-c", "user.name=Rita", "-c", "user.email=rita@example.test"];
+      if (solve) {
+        assert.throws(() => git(dir, [...as, "merge", "-q", "--no-edit", "main"]));
+        git(dir, ["checkout", solve, "near.mjs"]);
+        git(dir, ["add", "-A"]);
+        git(dir, [...as, "commit", "-m", "solved"]);
+      } else git(dir, [...as, "merge", "-q", "--no-edit", "main"]);
+      firstRound(dir);
+      return record(dir, { verdict: "APPROVE", findings: [], by: "Rita" });
+    };
+    const clean = merged((l) => l(2, 1), (l) => l(1, 2));
+    assert.equal(clean.code, 0, `both sides changed lines close together: ${clean.text}`);
+    for (const side of ["--ours", "--theirs"]) assert.match(merged((l) => l(2, 1), (l) => l(3, 1), side).text, /Rita is the author/, `keeping ${side} is a choice`);
+  });
+
+  it("says how a fresh context of the author's own model signs", () => {
+    const dir = repo();
+    write(dir, "c.mjs", "export const c = 1;\n");
+    save(dir, "pair\n\nCo-authored-by: Cleo <cleo@example.test>");
+    firstRound(dir);
+    assert.match(record(dir, { verdict: "APPROVE", findings: [], by: "Cleo" }).text, /"<model>, fresh context"/);
+    assert.doesNotMatch(record(dir, { verdict: "APPROVE", findings: [], by: "Entropy Test" }).text, /fresh context"/);
+    for (const by of ["Rita, Entropy Test", "Rita and Cleo", "me, Rita"]) assert.match(record(dir, { verdict: "APPROVE", findings: [], by }).text, /needs `by`/, by);
+    assert.equal(record(dir, { verdict: "APPROVE", findings: [], by: "Rita, Cleo, fresh context" }).code, 0);
+  });
+
   it("calls code read only once a verdict was given on it", () => {
     const dir = repo();
     const ledger = join(dir, ".entropy/review.jsonl");

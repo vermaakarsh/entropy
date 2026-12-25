@@ -68,18 +68,20 @@ What `gate.mjs run` holds, with no setting to turn it off:
 - It finds the base and uses the **base's** rules. Rules the branch adds run too.
 - It scans committed, uncommitted and untracked lines, and secrets in any commit on the branch. A value
   under a name such as `token` is reported unless it is clearly words, a reference or a version; add a
-  harmless one to `known_safe`. A password made only of plain words looks like a label, so it is missed.
+  harmless one to `known_safe`. What looks like a label is missed: a secret made only of plain words, a
+  token of words with a number set apart (`blue-orange-77`), and 1 in 10 random values of 8 small letters.
 - A red check never passes, not even when the base is red too: no program can be sure which failure
   is the old one. Skip each old failure, or its group, with a `reason: <why>` on that line. The suite
-  is then green, the skips are listed, and a new failure shows.
+  is then green, the skips are listed, and a new failure shows. A test lost in any other way still fails.
 - Fewer tests running than on the base fails, unless a commit says `Tests-Removed: <reason>`.
-- With the tests of a commit named `fix:`, some check must fail on the code before it. Where that cannot
-  be shown either way, or a fix has no test, it warns.
+- With the tests of a commit named `fix:`, a test must fail on the code before it, or a type checker or
+  build that was green without them. Where that cannot be shown either way, or a fix has no test, it warns.
 - A silenced lint, type or test needs a comment with `reason: <why>`. A secret is never excused that way.
 - The base runs in a private copy with its own `node_modules` and build folder, and no setting that names
-  your checkout. What `setup` installs with Python goes into an environment of the copy's own. If yours
-  leads back anyway, as an editable Python install does, it says so and asks for `setup`. A command that
-  writes to a fixed place, such as a database or a global install (`npm -g`, `go install`), still does.
+  your checkout. What `setup` installs with Python goes into an environment of the copy's own, or the
+  `.venv` it makes there. If yours leads back anyway, as an editable Python install does, it says so and
+  asks for `setup`. A command that writes to a fixed place, such as a database or a global install
+  (`npm -g`, `go install`), still does.
 - If it could not look, the answer is an error, not a pass.
 
 Your own rules go in `gate.json` under `rules`, each with a `bad` and a `good` example. The gate

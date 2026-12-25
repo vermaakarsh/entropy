@@ -18,7 +18,14 @@ const CODE = /\.(?:[cm]?[jt]sx?|vue|svelte|py|go|rs|java|kts?|rb|php|cs|swift|sc
 const JS = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
 const TS = /\.(?:[cm]?tsx?|vue|svelte)$/;
 const PY = /\.pyi?$/;
-const TEST = /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:test_[^/]+|conftest)\.py$|_(?:test|spec)\.\w+$|(?:[a-z0-9]Tests?|Spec)\.(?:java|kts?|cs|swift|scala|php)$/;
+const TEST = new RegExp(
+  [
+    /(?:^|\/)(?:tests?|__tests__|spec|androidTest|[^/]*Tests)\//, // folders
+    /\.(?:(?:[\w-]+-)?(?:test|spec)(?:-d)?|cy)\.[cm]?[jt]sx?$/, // a.test.ts, a.e2e-spec.ts, a.test-d.ts, a.cy.ts
+    /(?:^|\/)(?:test_[^/]+\.\w+|(?:tests|conftest)\.py)$|_(?:test|spec|unittest)\.\w+$/,
+    /(?:[a-z0-9]Tests?\d*|TestCase|TestSuite|Spec)\.(?:java|kts?|cs|swift|scala|php|mm?|c|cc|cpp|cxx)$|Suite\.scala$/,
+  ].map((re) => re.source).join("|"),
+);
 const CONFIG = /(?:^|\/)\.env[^/]*$|\.(?:ya?ml|ini|properties|toml|conf|cfg|env|sh|tfvars)$/;
 const ANY = /./;
 
@@ -67,7 +74,7 @@ export const RULES = [
   },
   {
     id: "assigned-secret-config", kind: "secret", files: CONFIG, fix: SECRET_FIX, words: true,
-    re: new RegExp(`^\\s*(?:export\\s+|-\\s+)?(?!existing)${NAME}\\s*[:=]\\s*([^\\s"'\`#]{8,})\\s*(?:#.*)?$`),
+    re: new RegExp(`^\\s*(?:export\\s+|-\\s+)?(?!existing|imagePull)${NAME}\\s*[:=]\\s*([^\\s"'\`#]{8,})\\s*(?:#.*)?$`),
     bad: [[".env", j("DB_PASSWORD=", SAMPLE)], ["a.yaml", j("  JWT_SECRET: ", SAMPLE)]],
     good: [["a.yaml", "password: ${DB_PASSWORD}"], [".env.example", "API_KEY=your-key-here"], ["a.yaml", "existingSecret: my-release-postgres"], ["a.yaml", "token: my-token-name"]],
   },
@@ -102,9 +109,9 @@ export const RULES = [
   {
     id: "test-off", kind: "suppression", files: CODE,
     fix: "Run the test, delete it with a `Tests-Removed:` note, or add `reason: <why>`.",
-    re: /\b(?:it|test|describe|context|suite)\.(?:skip|todo|fixme)\b|(?<![.\w])x(?:it|describe|test)\(|@pytest\.mark\.(?:skip|skipif|xfail)\b|@unittest\.skip|\bt\.Skip\w*\(|#\[ignore\b|@(?:Disabled|Ignore)\b/,
+    re: /\b(?:it|test|describe|context|suite)(?:\.(?:skip|todo|fixme)\b|\(\s*(?:(["'`])(?:(?!\1).)*\1|[\w.$]+)\s*,\s*\{[^{}]*\b(?:skip|todo)\s*:(?!\s*false\b))|(?<![.\w])x(?:it|describe|test)\(|\bpytest\.(?:mark\.(?:skip|skipif|xfail)\b|skip\()|@unittest\.skip|\bt\.Skip\w*\(|#\[ignore\b|@(?:Disabled|Ignore)\b/,
     bad: [["a.test.ts", j("it.sk", 'ip("x")')], ["a.rs", j("#[ig", "nore]")]],
-    good: [["a.ts", "list.skip(1)"], ["a.rs", '#[ignore = "needs a device"]']],
+    good: [["a.ts", "list.skip(1)"], ["a.rs", '#[ignore = "needs a device"]'], ["a.test.ts", 'it("pages", () => find({ skip: 10 }))']],
   },
   {
     id: "test-focus", kind: "suppression", files: JS,
@@ -133,6 +140,10 @@ const PAIRS = new Set(
 
 // Abbreviations and small words, whose letter pairs say nothing.
 const SMALL = /^(?:api|app|aws|csrf|db|gcp|github|http|https|id|in|is|it|jwt|my|no|oauth|of|on|or|rsa|sql|ssh|ssl|smtp|tls|to|ui|xsrf)$/;
+// Terms that hold a digit, as in OAuth2ClientSecretPost.
+const TERMS = /(?<![a-z])(?:o?auth[02]|sha(?:1|256|384|512)|md5|[he]s(?:256|384|512)|rs256|base64|utf8|s3|ec2|k8s|http2|x509|v\d{1,2})(?![a-z\d])|(?:OAuth2|Auth0|Sha(?:1|256|512)|SHA(?:1|256|512)|Md5|MD5|Base64|Utf8|S3|EC2|K8s|X509|V\d{1,2})(?![a-z\d])/g;
+// A number that stands apart, in one letter case: test-token-123, AWS_SESSION_TOKEN_2.
+const LABEL = /^(?:[a-z]+(?:[-_.:](?:[a-z]+|\d{1,4}))+|[A-Z]+(?:_(?:[A-Z]+|\d{1,4}))+)$/;
 // Says where a secret is kept, is the version of a package, or is a variable's name.
 const REFERENCE = /^(?:arn|op|vault|ssm|secretsmanager|gcp-?sm|sops|env|file):|^projects\/|^[~^v]?\d+(?:\.\d+)+(?:-[a-z]+[.\d]*)?$/i;
 const VARIABLE = /^_?(?:[A-Z]+(?:_[A-Z]+)+|[a-z]+(?:_[a-z]+)+)$/;
@@ -140,14 +151,20 @@ const VARIABLE = /^_?(?:[A-Z]+(?:_[A-Z]+)+|[a-z]+(?:_[a-z]+)+)$/;
 /**
  * Is this clearly words: a label, a route, a variable's name? Those also follow a name such as
  * "token". Everything else is reported. Words, in whatever letter case, are made of common letter
- * pairs, with few digits and nothing but separators between. No generated value has an accent.
+ * pairs, with nothing but separators between, and a number only where it stands apart from them.
  */
 export function isWords(value, password = false) {
-  if (/[^\x00-\x7f]/.test(value) || REFERENCE.test(value) || VARIABLE.test(value)) return true;
-  const fixed = value.replace(/[$%]?\{[^{}]*\}/g, "/");
-  if (fixed !== value && fixed.replace(/[^A-Za-z0-9]/g, "").length < 8) return true; // mostly a template
-  const text = fixed.replace(/^https?:\/\//i, "").replace(/[:.!?*()]+$/, "");
-  if (/[^A-Za-z0-9._\-/:#]/.test(text) || text.replace(/\D/g, "").length > (password ? 0 : 4)) return false;
+  if (REFERENCE.test(value) || VARIABLE.test(value)) return true;
+  // Accents go, and so does a letter such as ß, which ends a word here. Then other scripts are left.
+  const latin = value.normalize("NFD").replace(/\p{M}/gu, "").replace(/[^\x00-\x7f]/gu, (c) => (/\p{Script=Latin}/u.test(c) ? "-" : c));
+  if (/[^\x00-\x7f]/.test(latin)) return /^(?:[A-Za-z._/:-]|[^\x00-\x7f\p{N}\p{S}])+[?!*():]*$/u.test(latin);
+  const fixed = latin.replace(/[$%]?\{[^{}]*\}/g, "/");
+  if (fixed !== latin && fixed.replace(/[^A-Za-z0-9]/g, "").length < 8) return true; // mostly a template
+  const text = fixed.replace(/^https?:\/\//i, "").replace(/[:.*()]+$/, "").replace(TERMS, "-");
+  if (/[^A-Za-z0-9._\-/:#]/.test(text)) return false;
+  const digits = text.replace(/\D/g, "").length;
+  const apart = LABEL.test(text) || (text.includes("/") && !/[A-Za-z]\d|\d[A-Za-z]/.test(text));
+  if (digits && (password || digits > 4 || !apart)) return false;
   const all = text.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2").toLowerCase().split(/[^a-z]+/);
   const small = all.filter((w) => SMALL.test(w));
   const words = all.filter((w) => w.length > 2 && !SMALL.test(w));
@@ -167,9 +184,10 @@ function commentOf(path, text) {
   return "";
 }
 
-// A reason counts in a comment, or as a Python marker's own argument. Never in a string or as a variable.
+// A reason counts in a comment, or as the text a marker itself prints. Never in another string or as a variable.
 const REASON = /\breason\s*[:=]\s*\S{3,}/i;
-const gaveReason = (rule, { path, text }) => (rule.reason || REASON).test(commentOf(path, text)) || (PY.test(path) && /\(.*\breason\s*=\s*["'][^"']{3,}/.test(text)) || /#\[ignore\s*=\s*"[^"]{3,}/.test(text);
+const PRINTED = /#\[ignore\s*=\s*"[^"]{3,}|\bpytest\.skip\(\s*[fr]?["'][^"']{3,}|\{[^{}]*\bskip\s*:[^,{}]*["'`][^"'`]{3,}/;
+const gaveReason = (rule, { path, text }) => (rule.reason || REASON).test(commentOf(path, text)) || (PY.test(path) && /\(.*\breason\s*=\s*["'][^"']{3,}/.test(text)) || (rule.id === "test-off" && PRINTED.test(text));
 export const hash16 = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
 /** Apply rules to added lines. Secrets are reported by hash and never by value. */
@@ -232,7 +250,7 @@ export function git(cwd, args, env) {
 const DIFF = ["--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "-U0"];
 const PIN = ["-c", "core.quotepath=off", "-c", "log.showSignature=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false"];
 
-const LOCKFILE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|packages\.lock\.json|pnpm-lock\.yaml|bun\.lockb?|go\.sum)$|\.lock$/;
+const LOCKFILE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|packages\.lock\.json|pnpm-lock\.yaml|bun\.lockb?|go\.sum|\.terraform\.lock\.hcl)$|\.lock$/;
 
 /** Git still quotes a path that holds a quote, a tab or a line break. */
 function realPath(field) {
@@ -286,7 +304,11 @@ export function readChange(cwd, base) {
 export const isTestFile = (path) => TEST.test(path);
 export const isSource = (path) => CODE.test(path);
 // Not kept up by a person, or not part of what runs. Every other file counts.
-const ASIDE = [TEST, VENDORED, LOCKFILE, /^\.entropy\/|\.generated\.|(?:^|\/)(?:generated|__generated__|__snapshots__|fixtures|docs?)\//, /(?:^|\/)(?:README|CHANGELOG|LICENSE|CONTRIBUTING)[^/]*$|\.(?:csv|tsv|jsonl|snap|svg|ipynb)$/i];
+const ASIDE = [
+  TEST, VENDORED, LOCKFILE,
+  /^\.entropy\/|\.(?:generated|g|freezed|designer|pb(?:\.\w+)?)\.\w+$|_pb2(?:_grpc)?\.pyi?$|(?:^|\/)(?:generated|__generated__|__snapshots__|fixtures|docs?)\//i,
+  /(?:^|\/)(?:README|CHANGELOG|LICENSE|CONTRIBUTING)[^/]*$|\.(?:csv|tsv|jsonl|geojson|snap|svg|ipynb|map|pot?)$|(?:^|\/)data\/.*\.(?:json|ya?ml|xml|txt)$/i,
+];
 /** A file that a person has to look after: code in any language, scripts, prompts, settings. */
 export const isOurCode = (path) => !ASIDE.some((re) => re.test(path));
 

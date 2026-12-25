@@ -31,8 +31,12 @@ Do not repeat what the gate decides. Oversized files are `WARN`, not a finding.
 | Answers to findings | One, on the new diff only | medium |
 | Rerunning a finding's command | The cheapest model that can run it | low |
 
-Take the riskiest row that fits. Short of budget, lower every depth one step, but never drop the second
-family. With only one family at hand, use a fresh context and say so in `checked`. Which model stands
+Take the riskiest row that fits, but a check of answers is always the `Answers` row. All readers of a row
+read the same open round. When the last is done, one of them records it once, with every name in `by` and
+every family in `model`.
+
+Short of budget, lower every depth one step, but never drop the second family. With only one family at
+hand, use a fresh context, sign as `<model>, fresh context`, and say so in `checked`. Which model stands
 for which row goes in your agent's own settings, not here: names go stale. Depth is its reasoning
 setting. The rows are a starting point, not measured.
 

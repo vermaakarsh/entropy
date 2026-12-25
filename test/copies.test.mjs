@@ -110,10 +110,16 @@ describe("a copy has an environment of its own", () => {
     }
   });
 
-  it("puts what uv, poetry and pip install in one place, the one its commands use", { skip: !have("python3") && "python3 is not installed" }, () => {
-    const dir = repo({ "eval.py": "import os, sys\nassert os.path.realpath(sys.prefix) == os.path.realpath(os.path.join(os.getcwd(), '.venv')), sys.prefix\nassert not os.popen('git status --porcelain').read()\nprint(float(open('knob').read()))\n", knob: "10" }, { knob: "5" });
-    const r = withEnv(dir, {}, { setup: ["node", "-e", "0"], metric: ["python3", "eval.py"], harness: ["eval.py"] });
-    assert.equal(r.verdict, "KEEP", r.text);
+  it("starts setup without a ready-made .venv, and then uses the one that setup made", { skip: !have("python3") && "python3 is not installed" }, () => {
+    const prefix = (where) => `import os, sys\nassert os.path.realpath(sys.prefix) == os.path.realpath(${where}), sys.prefix\nassert not os.popen("git status --porcelain").read()\nprint(float(open("knob").read()))\n`;
+    const measure = (where, setup) => withEnv(repo({ "eval.py": prefix(where), knob: "10" }, { knob: "5" }), {}, { setup, metric: ["python3", "eval.py"], harness: ["eval.py"] });
+    const none = measure('os.path.join(os.path.dirname(os.getcwd()), ".venv")', ["node", "-e", "0"]);
+    assert.equal(none.verdict, "KEEP", none.text);
+    // As `uv venv` and a Makefile's `.venv` target do: neither goes on when there is one.
+    const made = measure('".venv"', ["sh", "-c", "test ! -e .venv && python3 -m venv --without-pip .venv"]);
+    assert.equal(made.verdict, "KEEP", made.text);
+    const cause = measure('".venv"', ["sh", "-c", "echo 'error: Failed to create it' >&2; echo '  cause: it exists already' >&2; exit 2"]);
+    assert.match(cause.reasons.join(), /Failed to create it.*it exists already/);
   });
 
   it("refuses an editable install however the tests are started", { skip: !have("python3") && "python3 is not installed" }, () => {
@@ -153,11 +159,12 @@ describe("a copy has an environment of its own", () => {
     const pkg = (more) => JSON.stringify({ name: "x", version: "1.0.0", dependencies: { a: "1" }, ...more });
     const project = (more) => `[project]\nname = "x"\nversion = "1"\ndependencies = ["a==1"]\n${more}`;
     for (const [path, before, after] of [
-      ["requirements/base.txt", "a==1\n", "a==2\n"], ["api/requirements-dev.in", "a\n", "b\n"], ["Pipfile", "a", "b"], ["environment.yml", "a", "b"], ["pdm.lock", "a", "b"], ["setup.py", "a", "b"],
+      ["requirements/base.txt", "a==1\n", "a==2\n"], ["gpu_requirements.txt", "a==1\n", "a==2\n"], ["dev-requirements.txt", "a", "b"], ["requirements/prod/base.txt", "a", "b"], ["pylock.toml", "a", "b"], ["pylock.dev.toml", "a", "b"], ["pixi.toml", "a", "b"],
+      ["conda.yaml", "a", "b"], ["conda-lock.yml", "a", "b"], ["environment-gpu.yml", "dependencies:\n  - a=1\n", "dependencies:\n  - a=2\n"], ["env.yml", "dependencies:\n  - a=1\n", "dependencies:\n  - a=2\n"], ["deps/list.txt", "a==1\n", "a==2\n"], ["min-constraints.txt", "a", "b"], ["api/requirements-dev.in", "a\n", "b\n"], ["Pipfile", "a", "b"], ["environment.yml", "a", "b"], ["pdm.lock", "a", "b"], ["setup.py", "a", "b"],
       ["pyproject.toml", project(""), project("").replace("a==1", "a==2")], ["package.json", pkg(), pkg({ dependencies: { a: "2" } })], ["web/package.json", pkg(), pkg({ overrides: { b: "1" } })],
     ]) assert.match(edit(path, before, after).reasons.join(), /dependencies.*setup/, path);
     for (const [path, before, after] of [
-      ["package.json", pkg(), pkg({ version: "1.0.1", scripts: { a: "b" } })], ["pyproject.toml", project("[tool.ruff]\nline-length = 1\n"), project("[tool.ruff]\nline-length = 2\n").replace('version = "1"', 'version = "2"')], ["go.mod", "a", "b"],
+      ["package.json", pkg(), pkg({ version: "1.0.1", scripts: { a: "b" } })], ["pyproject.toml", project("[tool.ruff]\nline-length = 1\n"), project("[tool.ruff]\nline-length = 2\n").replace('version = "1"', 'version = "2"')], ["go.mod", "a", "b"], ["envoy.yaml", "port: 1\n", "port: 2\n"], ["k8s/environment-prod.yaml", "replicas: 1\n", "replicas: 2\n"], ["requirements/login/story.md", "a\n", "b\n"], ["prompts/rules.txt", "Answer 1 thing\n", "Answer 2 things\n"],
     ]) assert.equal(edit(path, before, after).verdict, "KEEP", path);
   });
 });
