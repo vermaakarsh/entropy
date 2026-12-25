@@ -60,8 +60,8 @@ describe("secrets", () => {
       ["fi.json", '"password": "Käyttäjätunnus"'],
       ["pl.json", '"password": "Hasło_użytkownika"'],
       ["es.json", '"password": "Contraseña(s)"'],
-      ["theme.ts", 'const token = "--color-gray-500"'],
-      ["a.ts", 'const password = "●●●●●●●●"'],
+      ["theme.ts", j("const tok", 'en = "--color-gray-500"')],
+      ["a.ts", j("const pass", 'word = "●●●●●●●●"')],
       ["en.json", '"password": "Password…"'],
       ["fr.json", '"password": "Mot-de-passe-oublié"'],
     ];
