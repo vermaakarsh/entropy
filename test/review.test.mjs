@@ -262,6 +262,39 @@ describe("the ledger survives ordinary git work", () => {
     assert.doesNotMatch(answer("Rita"), /someone other than the author/);
   });
 
+  it("counts an approval only against the base it was read from", () => {
+    const dir = repo();
+    git(dir, ["switch", "-c", "part-b"]);
+    write(dir, "b.mjs", "export const b = 1;\n");
+    as(dir, "Bob", "part b");
+    assert.equal(run(dir, "run", "--base", "work").code, 0);
+    assert.equal(start(dir, "--base", "work", "--bar", BAR).code, 0);
+    const r = runNode([GATE, "review", "--base", "work", "--record", (() => { const d = tmpDir("rec-"); write(d, "r.json", JSON.stringify({ ...CHECKED, by: "Entropy Test", verdict: "APPROVE", findings: [] })); return join(d, "r.json"); })(), "--cwd", dir]);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    const whole = run(dir, "review", "--base", "main");
+    assert.equal(whole.code, 2, whole.text);
+    assert.match(whole.text, /other_base/);
+    green(dir);
+    assert.match(start(dir, "--base", "main", "--bar", BAR).text, new RegExp(`Read ${git(dir, ["rev-parse", "main"]).slice(0, 7)}\\.\\.`), "the part below was never read");
+  });
+
+  it("has nothing to review when the base is the branch itself", () => {
+    const dir = repo();
+    assert.equal(run(dir, "run", "--base", "HEAD").code, 0);
+    assert.match(start(dir, "--base", "HEAD", "--bar", BAR).text, /nothing_to_review/);
+  });
+
+  it("knows an author in git's own form, and a co-author", () => {
+    const dir = repo();
+    write(dir, "c.mjs", "export const c = 1;\n");
+    save(dir, "pair\n\nCo-authored-by: Cleo <cleo@example.test>");
+    firstRound(dir);
+    for (const by of ["Entropy Test <dev@example.test>", "Cleo", "cleo@example.test", "Cleo <other@example.test>"]) {
+      assert.match(record(dir, { verdict: "APPROVE", findings: [], by }).text, /needs `by`/, by);
+    }
+    assert.equal(record(dir, { verdict: "APPROVE", findings: [], by: "Rita <rita@example.test>" }).code, 0);
+  });
+
   it("keeps an open blocker when the branch is squashed", () => {
     const dir = repo();
     firstRound(dir);

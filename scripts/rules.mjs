@@ -72,7 +72,7 @@ export const RULES = [
     good: [["a.yaml", "password: ${DB_PASSWORD}"], [".env.example", "API_KEY=your-key-here"], ["a.yaml", "existingSecret: my-release-postgres"], ["a.yaml", "token: my-token-name"]],
   },
   {
-    id: "js-lint-off", kind: "suppression", files: JS, reason: /(?:\/\/|\/\*).*(?:\breason\s*[:=]\s*\S{3,}|(?:eslint|oxlint)-disable.*\s--\s+\S{3,})/i,
+    id: "js-lint-off", kind: "suppression", files: JS, reason: /\breason\s*[:=]\s*\S{3,}|(?:eslint|oxlint)-disable.*\s--\s+\S{3,}/i,
     fix: "Fix the cause, or add `reason: <why>` on the same line.",
     re: /@ts-(?:ignore|nocheck|expect-error)\b|(?:eslint|oxlint)-(?:disable)|biome-(?:ignore)/,
     bad: [["a.ts", j("// @ts-", "ignore")], ["a.js", j("// eslint-", "disable-next-line")]],
@@ -125,21 +125,42 @@ export const RULES = [
 // Code nobody here wrote is not held to our style. It is still searched for secrets.
 // The ledgers quote faults, so they are treated the same way.
 const VENDORED = /(?:^|\/)(?:node_modules|vendor|third_party|dist|target)\/|\.min\.js$|^\.entropy\/(?:review\.jsonl|climb\.tsv)$/;
+// The 160 commonest letter pairs of a dictionary cover 85% of the pairs in words, and a quarter of random ones.
+const PAIRS = new Set(
+  ("abacadaeagaialamanaparasataubabebiblbobrcacechcickcocrctcudadedidodreaecedeeelemeneoeperesetexfifogagegiglgrhahehihohyiaicidieifigiliminioipirisitivizkelalelilllolulymamemimompnancndnengninonsntocodogoiolomonoooporosotouovpapephpiplpoprqurarcrdrerirmrorrrsrtrurysascseshsismsospssstsutatethtitotrtutyubulumunurusutvevize"
+  ).match(/../g),
+);
+
 /**
- * A name such as "token" is not enough: a translation or a variable's name can follow it.
- * A generated value moves between lower case, upper case and digits again and again.
+ * A name such as "token" is not enough: a translation, a route or a variable's name can follow
+ * it. Words, in whatever letter case, are made of common letter pairs. Generated values are not.
  */
-function looksGenerated(value) {
-  const kinds = [...value].map((c) => (/[a-z]/.test(c) ? "a" : /[A-Z]/.test(c) ? "A" : /\d/.test(c) ? "0" : "")).join("");
-  return kinds.replace(/(.)\1+/g, "$1").length > 3;
+export function looksGenerated(value) {
+  const plain = value.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const pieces = plain.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2").toLowerCase().split(/[^a-z]+/);
+  const pairs = pieces.flatMap((w) => [...w].slice(1).map((c, i) => w[i] + c));
+  const share = pairs.length ? pairs.filter((p) => PAIRS.has(p)).length / pairs.length : 0;
+  const numbers = (plain.match(/\d+/g) || []).length;
+  const letters = (plain.match(/[a-z]/gi) || []).length;
+  if (numbers >= 2 && letters >= 2) return numbers >= 3 || share < 0.75;
+  if (numbers === 1) return pairs.length >= 4 && share < 0.5;
+  return pairs.length >= 8 && share < 0.5;
+}
+
+/** What follows the first comment marker that is not inside a string. */
+function commentOf(path, text) {
+  const marker = JS.test(path) || /\.(?:rs|go|java|kts?|cs|swift|scala|php)$/.test(path) ? /^(?:\/\/|\/\*|<!--)/ : /^(?:#|\/\/|\/\*|<!--|--\s)/;
+  for (let i = 0; i < text.length; i++) {
+    if (marker.test(text.slice(i, i + 4))) return text.slice(i);
+    const end = /["'`]/.test(text[i]) ? text.indexOf(text[i], i + 1) : -1;
+    if (end > 0) i = end;
+  }
+  return "";
 }
 
 // A reason counts in a comment, or as a Python marker's own argument. Never in a string or as a variable.
-const REASON = /(?:\/\/|\/\*|#|<!--).*\breason\s*[:=]\s*\S{3,}/i;
-const gaveReason = (rule, { path, text }) => {
-  const code = text.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, "");
-  return (rule.reason || REASON).test(code) || (PY.test(path) && /\(.*\breason\s*=\s*["'][^"']{3,}/.test(text));
-};
+const REASON = /\breason\s*[:=]\s*\S{3,}/i;
+const gaveReason = (rule, { path, text }) => (rule.reason || REASON).test(commentOf(path, text)) || (PY.test(path) && /\(.*\breason\s*=\s*["'][^"']{3,}/.test(text));
 export const hash16 = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
 /** Apply rules to added lines. Secrets are reported by hash and never by value. */
@@ -161,7 +182,7 @@ export function scanLines(rows, { rules = RULES, knownSafe = [] } = {}) {
           findings.push({ ...hit, safe_id: id, message: row.commit ? `${hit.message} (in history, commit ${row.commit.slice(0, 7)})` : hit.message });
         }
       } else if (rule.re.test(row.text)) {
-        if (gaveReason(rule, row)) warnings.push({ code: "reasoned-exception", path: row.path, line: row.line, message: `${rule.id} allowed with a written reason` });
+        if (gaveReason(rule, row)) warnings.push({ code: "reasoned-exception", rule: rule.id, path: row.path, line: row.line, message: `${rule.id} allowed with a written reason` });
         else findings.push(hit);
       }
     }
@@ -255,8 +276,10 @@ export function readChange(cwd, base) {
 
 export const isTestFile = (path) => TEST.test(path);
 export const isSource = (path) => CODE.test(path);
-/** Code a person wrote and has to look after. */
-export const isOurCode = (path) => CODE.test(path) && !TEST.test(path) && !VENDORED.test(path) && !/\.generated\.|(?:^|\/)(?:generated|__generated__|fixtures)\//.test(path);
+/** What a person wrote and has to look after: code, scripts, prompts and settings. Not tests, docs or data. */
+export const isOurCode = (path) =>
+  (CODE.test(path) || /\.(?:sh|bash|zsh|ps1|sql|mdx?|txt|prompt|j2|jinja2?|tmpl|hbs|ya?ml|toml)$/.test(path)) &&
+  ![TEST, VENDORED, LOCKFILE, /\.generated\.|(?:^|\/)(?:generated|__generated__|fixtures|docs?)\//, /(?:^|\/)(?:README|CHANGELOG|LICENSE|CONTRIBUTING)[^/]*$/i].some((re) => re.test(path));
 
 /**
  * Was this file started directly? Real paths are compared, because a project reached

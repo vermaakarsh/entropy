@@ -153,11 +153,20 @@ describe("a red check never passes", () => {
     const dir = repo({ "a.test.mjs": testFile([["case 1", false], ["case 2", true]]) });
     const skipped = testFile([["case 1", false, true], ["case 2", true]]).replace("0, 1));", "0, 1)); // reason: fails since May, issue 12");
     write(dir, "a.test.mjs", skipped);
-    commit(dir, "Set old failures aside\n\nTests-Removed: case 1 already failed, issue 12");
+    commit(dir, "Set old failures aside");
     const r = gate(dir);
     assert.equal(r.code, 0, r.text);
     assert.equal(r.report.checks[0].skipped, 1);
     assert.ok(r.report.warnings.some((w) => w.code === "reasoned-exception"));
+  });
+
+  it("does not let that way on hide a test that was simply dropped", () => {
+    const dir = repo({ "a.test.mjs": testFile([["case 1", false], ["case 2", true], ["case 3", true]]) });
+    write(dir, "a.test.mjs", testFile([["case 1", false, true], ["case 2", true]]).replace("0, 1));", "0, 1)); // reason: fails since May"));
+    commit(dir, "Set one aside, drop another");
+    const r = gate(dir);
+    assert.equal(r.code, 1, r.text);
+    assert.ok(r.report.findings.some((f) => f.rule === "tests-dropped"));
   });
 
   it("does not excuse a broken branch because the base copy lacks something", () => {
@@ -235,6 +244,15 @@ describe("a fix is judged by its tests alone", () => {
   it("does not take a failure of the copy itself for proof", () => {
     const local = 'import { readFileSync } from "node:fs";\nit("reads a local file", () => readFileSync("local.txt"));';
     const r = fixed({}, { "a.test.mjs": test(local) });
+    assert.equal(r.code, 0, r.text);
+    assert.ok(r.report.warnings.some((w) => w.code === "fix-proof-unclear"));
+  });
+  it("does not blame the fix when the tests load code from somewhere else", () => {
+    // Stands in for an editable install, PYTHONPATH or any other road back to the checkout.
+    const elsewhere = tmpDir("live-");
+    write(elsewhere, "v.mjs", v(2));
+    const test2 = (body) => `import { it } from "node:test";\nimport assert from "node:assert/strict";\nconst { v } = await import(${JSON.stringify(join(elsewhere, "v.mjs"))});\nit("old", () => assert.ok(v));\n${body}\n`;
+    const r = fixed({ "a.test.mjs": test2("") }, { "a.test.mjs": test2('it("two", () => assert.equal(v, 2));') });
     assert.equal(r.code, 0, r.text);
     assert.ok(r.report.warnings.some((w) => w.code === "fix-proof-unclear"));
   });

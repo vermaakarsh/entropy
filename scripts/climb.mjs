@@ -73,25 +73,28 @@ function tCritical(alpha, df) {
 /** The share of the 5% risk each attempt may use. All attempts together never exceed it. */
 export const alphaFor = (attempt) => 0.05 / (attempt * (attempt + 1));
 
-/** Lower end of a one-sided range for the mean gain over repeated runs. */
-export function runBound(gains, alpha, repeats = false) {
+/**
+ * Lower end of a one-sided range for the mean gain over repeated runs. When all gains are equal
+ * there is no spread to judge by, so `luck` says how often that happens by chance.
+ */
+export function runBound(gains, alpha, luck = 1) {
   if (gains.length < 2) return -Infinity;
   const m = mean(gains);
   const sd = Math.sqrt(gains.reduce((a, g) => a + (g - m) ** 2, 0) / (gains.length - 1));
-  // Equal gains can be luck, unless each side was seen to give one and the same number every time.
-  if (sd === 0) return repeats ? m : -Infinity;
+  if (sd < 1e-12 * (Math.abs(m) + 1)) return luck <= alpha ? m : -Infinity;
   return m - (tCritical(alpha, gains.length - 1) * sd) / Math.sqrt(gains.length);
+}
+
+/** One number per source item, so that a copy adds nothing to the gain or to the evidence. */
+function perItem(scores, groups) {
+  const byItem = new Map();
+  for (const [id, score] of Object.entries(scores)) byItem.set(groups?.[id] ?? id, [...(byItem.get(groups?.[id] ?? id) || []), score]);
+  return [...byItem.values()].map(mean);
 }
 
 /** The same for paired cases, resampling whole source items so that copies count once. */
 export function caseBound(gains, groups, alpha, rounds = 2000) {
-  const byItem = new Map();
-  for (const [id, gain] of Object.entries(gains)) {
-    const item = groups?.[id] ?? id;
-    byItem.set(item, [...(byItem.get(item) || []), gain]);
-  }
-  // One number per source item. A copy adds nothing to the gain or to the evidence.
-  const items = [...byItem.values()].map(mean);
+  const items = perItem(gains, groups);
   let seed = 20261224;
   const next = () => {
     seed = (seed + 0x6d2b79f5) | 0;
@@ -107,7 +110,7 @@ export function caseBound(gains, groups, alpha, rounds = 2000) {
   }
   means.sort((a, b) => a - b);
   // Resampling is too generous with few items, so the stricter of the two bounds counts.
-  return { gain: mean(items), bound: Math.min(means[Math.floor(alpha * rounds)], runBound(items, alpha, true)), independent: items.length };
+  return { gain: mean(items), bound: Math.min(means[Math.floor(alpha * rounds)], runBound(items, alpha, 0.5 ** items.length)), independent: items.length };
 }
 
 export function judge({ mean: gain, bound, minEffect, goal = "better", simpler = false, independent = null, minCases = 0 }) {
@@ -117,7 +120,7 @@ export function judge({ mean: gain, bound, minEffect, goal = "better", simpler =
   if (goal === "simpler") {
     if (gain <= -minEffect) return { verdict: "REVERT", reason: "simpler, but worse by more than min_effect" };
     if (bound <= -minEffect) return { verdict: "INCONCLUSIVE", reason: "cannot rule out a loss as large as min_effect" };
-    return simpler ? { verdict: "KEEP", reason: "simpler and no worse" } : { verdict: "INVALID", reason: "goal is simpler, but the change does not remove more lines than it adds" };
+    return simpler ? { verdict: "KEEP", reason: "simpler and no worse" } : { verdict: "INVALID", reason: "goal is simpler, but the change does not remove more lines of code, scripts, prompts or settings than it adds" };
   }
   if (gain <= -minEffect) return { verdict: "REVERT", reason: "worse by at least min_effect" };
   if (gain < minEffect) return { verdict: "INCONCLUSIVE", reason: "the gain is smaller than min_effect" };
@@ -159,26 +162,33 @@ async function measureBoth(base, head, argv, spec) {
   return sides;
 }
 
-function compare(sides, spec, alpha, sameIsFine) {
+export function compare(sides, spec, alpha, sameIsFine) {
   const sign = spec.direction === "higher" ? 1 : -1;
   const ids = (m) => (m.cases ? Object.keys(m.cases).sort().join("\n") : null);
   const all = [...sides.before, ...sides.after];
   if (new Set(all.map(ids)).size > 1) throw invalid("the two sides were scored on different cases");
-  const flat = (list) => JSON.stringify(list.map((m) => m.cases ?? m.value));
-  // Identical results are the best outcome of a removal, and a sign of an unused change otherwise.
-  if (sides.after.some((m) => m.activations === 0) || (!sameIsFine && flat(sides.before) === flat(sides.after))) {
-    throw invalid("the change never reached the run: the changed part was not used, or both sides gave identical results");
-  }
+  const flat = (m) => JSON.stringify(m.cases ? Object.entries(m.cases).sort() : m.value);
+  const constant = (list) => new Set(list.map(flat)).size === 1;
+  const same = constant(all);
+  // A removal stops something from running, so there the part must have run before instead.
+  const [must, where] = spec.goal === "simpler" ? [sides.before, "before the change"] : [sides.after, "after the change"];
+  if (must.some((m) => m.activations === 0)) throw invalid(`the changed part never ran ${where}, so this exam says nothing about it`);
+  if (same && !sameIsFine) throw invalid("the change never reached the run: both sides gave identical results");
   const before = median(sides.before.map((m) => m.value));
   const after = median(sides.after.map((m) => m.value));
-  if (all[0].cases) {
-    const at = (list, id) => mean(list.map((m) => m.cases[id]));
-    const gains = Object.fromEntries(Object.keys(all[0].cases).map((id) => [id, sign * (at(sides.after, id) - at(sides.before, id))]));
-    return { before, after, ...caseBound(gains, all[0].groups, alpha) };
-  }
-  const gains = sides.after.map((m, i) => sign * (m.value - sides.before[i].value));
-  const repeats = [sides.before, sides.after].every((list) => new Set(list.map((m) => m.value)).size === 1);
-  return { before, after, gain: mean(gains), bound: runBound(gains, alpha, repeats), repeats, independent: null };
+  if (same) return { before, after, gain: 0, bound: 0, independent: all[0].cases ? perItem(all[0].cases, all[0].groups).length : null };
+  // Two values are the least a noisy metric can have. This is how often both sides would look steady.
+  const repeats = constant(sides.before) && constant(sides.after);
+  const luck = repeats ? 0.25 ** sides.after.length : 1;
+  const score = (m) => (m.cases ? mean(perItem(m.cases, all[0].groups)) : m.value);
+  const byRun = sides.after.map((m, i) => sign * (score(m) - score(sides.before[i])));
+  const overRuns = runBound(byRun, alpha, luck);
+  if (!all[0].cases) return { before, after, gain: mean(byRun), bound: overRuns, repeats, independent: null };
+  const at = (list, id) => mean(list.map((m) => m.cases[id]));
+  const gains = Object.fromEntries(Object.keys(all[0].cases).map((id) => [id, sign * (at(sides.after, id) - at(sides.before, id))]));
+  const overCases = caseBound(gains, all[0].groups, alpha);
+  // Noise can sit between cases or move a whole run. The gain has to clear both.
+  return { before, after, repeats, ...overCases, bound: Math.min(overCases.bound, overRuns) };
 }
 
 // ------------------------------------------------------------------------- log
@@ -208,7 +218,7 @@ function readExam(top, base, head, spec) {
   for (const arg of named) if (!isAbsolute(arg) && !arg.startsWith("..") && /[./]/.test(arg) && (list(base, arg) || list(head, arg))) paths.add(normalize(arg));
   const read = (commit) => [...paths].map((p) => list(commit, p)).join("\n");
   if (read(base) !== read(head)) throw invalid("the change also edits the measuring files; land those first, then measure");
-  if (["npm", "pnpm", "yarn", "bun"].includes(spec.metric[0])) {
+  if ([spec.metric, spec.held_out].some((c) => ["npm", "pnpm", "yarn", "bun"].includes(c?.[0]))) {
     const scripts = (commit) => JSON.stringify(JSON.parse(git(top, ["show", `${commit}:package.json`])).scripts || {});
     if (scripts(base) !== scripts(head)) throw invalid("the metric is a package script and the change edits those scripts; land that first, then measure");
   }
@@ -216,6 +226,8 @@ function readExam(top, base, head, spec) {
   const blobs = [...new Set(read(head).split("\n").map((l) => l.split(/\s+/)[2]))].sort();
   return hash16(JSON.stringify([spec.direction, blobs]));
 }
+
+const moreRuns = (alpha) => `use more runs or cases, and at least ${Math.ceil(Math.log(alpha) / Math.log(0.25))} runs at this attempt`;
 
 function removesMoreThanItAdds(top, base, head) {
   let net = 0;
@@ -239,11 +251,16 @@ export async function climb(spec, { cwd, specPath }) {
     const head = git(top, ["rev-parse", "HEAD"]).trim();
     if (base === head) throw invalid("both sides are the same commit, so there is no change to judge");
     const exam = readExam(top, base, head, spec);
+    const locks = git(top, ["diff", "--name-only", "--no-renames", base, head]).split("\n").filter((p) => /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|uv\.lock|poetry\.lock|requirements[^/]*\.txt)$/.test(p));
+    if (locks.length && !spec.setup) throw invalid(`the change alters dependencies (${locks[0]}), so each side needs its own: set setup to the command that installs them`);
 
     const past = readLog(log);
     if (past.some((r) => r.id === spec.id)) throw invalid(`id ${spec.id} is already in the log; every attempt needs its own`);
     // Every start counts, or an unlucky run could be stopped and tried again for free.
-    const attempt = past.filter((r) => r.status === "STARTED" && r.exam === exam).length + 1;
+    // They are also counted where all branches and worktrees look, since a log may stay on its branch.
+    const tally = resolve(top, git(top, ["rev-parse", "--git-common-dir"]).trim(), "entropy-attempts");
+    const tried = existsSync(tally) ? readFileSync(tally, "utf8").split("\n").filter((l) => l === exam).length : 0;
+    const attempt = Math.max(tried, past.filter((r) => r.status === "STARTED" && r.exam === exam).length) + 1;
     const limit = spec.max_attempts ?? 20;
     if (attempt > limit) throw invalid(`this exam is worn out after ${limit} attempts; use fresh cases`);
     const done = past.filter((r) => r.status !== "STARTED");
@@ -253,6 +270,7 @@ export async function climb(spec, { cwd, specPath }) {
 
     row = { at: new Date().toISOString(), id: spec.id, status: "STARTED", hypothesis: spec.hypothesis, change: spec.change, exam, base, head, attempt, runs: spec.runs };
     writeRow(log, row);
+    appendFileSync(tally, `${exam}\n`);
 
     const alpha = alphaFor(attempt);
     const copy = (commit, body) => withCopy(top, commit, { setup: spec.setup, commands: [spec.metric, spec.guard, ...(spec.held_out ? [spec.held_out] : [])] }, (dir, env) => body({ dir, env }));
@@ -263,14 +281,15 @@ export async function climb(spec, { cwd, specPath }) {
         const held = compare(await measureBoth(before, after, spec.held_out, spec), spec, alpha, true);
         result.held_out = held;
         if (attempt > 1) result.warnings.push(`the held-out cases have now informed ${attempt} attempts; call them development data and get fresh ones`);
-        if (held.gain < 0) return Object.assign(result, { reasons: ["the held-out result got worse"], verdict: "REVERT" });
+        if (held.gain <= -spec.min_effect) return Object.assign(result, { reasons: ["the held-out result got worse by at least min_effect"], verdict: "REVERT" });
+        if (held.bound <= -spec.min_effect) return Object.assign(result, { reasons: [`the held-out result is too noisy to rule out a loss of min_effect; ${moreRuns(alpha)}`], verdict: "INCONCLUSIVE" });
       }
       // Last, so that whatever the guard writes cannot change what was measured.
       const guard = await runArgv(spec.guard, { cwd: after.dir, env: after.env, timeoutMs: spec.timeout_ms || 600_000 });
       if (guard.code !== 0) return Object.assign(result, { reasons: [`the guard failed: ${guard.timedOut ? "it ran out of time" : errorLine(guard)}`], verdict: "REVERT" });
       const { verdict, reason } = judge({ mean: main.gain, bound: main.bound, minEffect: spec.min_effect, goal: spec.goal, simpler: removesMoreThanItAdds(top, base, head), independent: main.independent, minCases: spec.min_cases ?? 10 });
       if (verdict === "KEEP" && main.independent === null && spec.runs < 20 && !main.repeats) result.warnings.push(`provisional: ${spec.runs} noisy runs show it was not worse, not that it is proven`);
-      return Object.assign(result, { verdict, reasons: [reason] });
+      return Object.assign(result, { verdict, reasons: [verdict === "INCONCLUSIVE" && main.bound === -Infinity ? `equal results can still be luck; ${moreRuns(alpha)}` : reason] });
     }));
   } catch (err) {
     if (!err.invalid && !/^[a-z_]+$/.test(err.code || "")) throw err;

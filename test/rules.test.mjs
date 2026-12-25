@@ -56,6 +56,22 @@ describe("secrets", () => {
     for (const [path, text] of fine) assert.deepEqual(hits(path, text), [], `${path}: ${text}`);
   });
 
+  it("tells generated values from words, whatever the letter case", () => {
+    let seed = 11;
+    const next = (n) => (seed = (seed * 48271) % 2147483647) % n;
+    const sets = { lower: ["abcdefghijklmnopqrstuvwxyz", 16], "lower and digits": ["abcdefghijklmnopqrstuvwxyz0123456789", 16], hex: ["0123456789abcdef", 32], base32: ["ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 16], base62: ["ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 24] };
+    for (const [name, [letters, size]] of Object.entries(sets)) {
+      let missed = 0;
+      for (let i = 0; i < 500; i++) {
+        const random = Array.from({ length: size }, () => letters[next(letters.length)]).join("");
+        if (!hits("a.ts", j("const pass", `word = "${random}"`)).length) missed++;
+      }
+      assert.ok(missed <= 25, `${name}: ${missed} of 500 missed`);
+    }
+    const words = "ForgotPassword ResetPasswordScreen AuthTokenRepository TOKEN_REPOSITORY AccessTokenGuard auth.password.reset.title #/components/schemas/TokenResponse my-release-postgres CODECOV_TOKEN CsrfTokenInterceptor passwordResetEmailTemplate x-csrf-token OAuth2ClientSecretPost Kennwort Wachtwoord Zugangsdaten contraseña lösenord kubernetes.io/service-account-token".split(" ");
+    for (const word of words) assert.deepEqual(hits("a.ts", j("const pass", `word = "${word}"`)), [], word);
+  });
+
   it("accepts one exact known-safe value by its hash, never by a comment", () => {
     const row = [{ path: "a.ts", line: 3, text: j("const apiKey", ` = "${value}"; // reason: test key`) }];
     const [finding] = scanLines(row, { rules: RULES }).findings;
@@ -111,6 +127,12 @@ describe("suppressions", () => {
     const out = scanLines([{ path: "a.ts", line: 1, text: j("// @ts-", "ignore reason: upstream types are wrong, issue 12") }], { rules: RULES });
     assert.deepEqual(out.findings, []);
     assert.equal(out.warnings.length, 1);
+    const written = [
+      ["a.test.js", j('test.sk', 'ip("c", () => {}); // reason: "needs a server"')], ["a.ts", j("// @ts-", 'ignore reason: "legacy types"')], ["a.ts", j("// @ts-", "ignore - doesn't type-check, reason: can't change it")],
+      ["a.rs", j("#[ig", 'nore] // reason: "needs network"')], ["a.go", j("x() //no", "lint:errcheck // reason: `Close` never fails")], ["a.py", j("import x  # no", "qa: F401  it's fine, reason: can't remove")],
+      ["test_a.py", j('@pytest.mark.sk', 'ip(reason="fails since May")')],
+    ];
+    for (const [path, text] of written) assert.deepEqual(hits(path, text), [], `${path}: ${text}`);
     assert.deepEqual(hits("a.js", j("// eslint-", "disable-next-line no-new -- the call registers itself")), [], "eslint's own form");
     const sql = compileRepoRules([{ id: "raw-sql", files: "\\.ts$", pattern: "query\\(`", fix: "Use the builder in db.ts", bad: "query(`x`)", good: "query(x)" }]);
     assert.deepEqual(hits("a.ts", "query(`select 3 -- all rows`)", sql), ["raw-sql"], "a comment in the text is not a reason");

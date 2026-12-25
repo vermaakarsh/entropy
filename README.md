@@ -71,10 +71,12 @@ What `gate.mjs run` holds, with no setting to turn it off:
   is the old one. Skip each old failure with a `reason: <why>` on its line, and the suite is green,
   the skips are listed, and a new failure shows.
 - Fewer tests running than on the base fails, unless a commit says `Tests-Removed: <reason>`.
-- The tests of a commit named `fix:` must fail on the code before it. A fix with no test gets a warning.
+- The tests of a commit named `fix:` must fail on the code before it. Where that cannot be shown either
+  way, or a fix has no test, it warns.
 - A silenced lint, type or test needs a comment with `reason: <why>`. A secret is never excused that way.
-- The base runs in a private copy with its own clone of `node_modules`, or with what `setup` installs.
-  Nothing in it can reach your checkout. Python projects installed in editable form need `uv run` or the like.
+- The base runs in a private copy with its own `node_modules`, Python environment and build folder, and
+  no setting that names your checkout. If yours leads back anyway, as an editable Python install does, it
+  says so and asks for `setup`. A command that writes to a fixed place, such as a database, still does.
 - If it could not look, the answer is an error, not a pass.
 
 Your own rules go in `gate.json` under `rules`, each with a `bad` and a `good` example. The gate

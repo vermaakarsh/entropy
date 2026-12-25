@@ -8,7 +8,7 @@
  *
  * Exit: 0 PASS | 1 FAIL | 2 ERROR, could not decide | 3 BASE_RED, the base fails as well
  */
-import { execFileSync, spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -146,7 +146,7 @@ function armSignals() {
 export function runArgv(argv, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, input, env } = {}) {
   armSignals();
   return new Promise((done) => {
-    const child = spawn(argv[0], argv.slice(1), { cwd, env: cleanEnv(env), detached: true, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+    const child = spawn(argv[0], argv.slice(1), { cwd, env: env || cleanEnv(), detached: true, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
     const out = { code: 1, stdout: "", stderr: "", timedOut: false, missing: false };
     if (child.pid) live.children.add(child.pid);
     const ended = (result) => {
@@ -341,33 +341,64 @@ const within = (dir, path) => path === dir || path.startsWith(`${dir}/`);
  * Clone the installed packages into the copy. Nothing is shared: links between packages are
  * relative, so in the clone they lead to the copy's own code, and tools may write there.
  */
-function clonePackages(root, dir) {
+function clonePackages(root, dir, setup) {
   const ignored = git(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).split("\0");
   for (const folder of ignored.filter((p) => /(?:^|\/)node_modules\/$/.test(p)).map((p) => p.slice(0, -1))) {
     if (!existsSync(dirname(join(dir, folder)))) continue;
     cpSync(join(root, folder), join(dir, folder), { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
     const names = readdirSync(join(dir, folder)).flatMap((n) => (/^@|^\.bin$/.test(n) ? readdirSync(join(dir, folder, n)).map((m) => join(n, m)) : [n]));
     const leak = names.find((n) => existsSync(join(dir, folder, n)) && within(root, realpathSync(join(dir, folder, n))));
-    if (leak) throw bad("base_not_measured", `${folder}/${leak} leads back into your checkout, so both sides would run the same code. Set "setup" to the command that installs packages`);
+    // Setup installs what is missing, so with it a folder that cannot be cloned is just left out.
+    if (leak && setup) rmSync(join(dir, folder), { recursive: true, force: true });
+    else if (leak) throw bad("base_not_measured", `${folder}/${leak} leads back into your checkout, so both sides would run the same code. Set "setup" to the command that installs packages`);
   }
 }
 
+// Places that many projects share. A copy that used them would install or build over the user's own.
+const SHARED = ["VIRTUAL_ENV", "CONDA_PREFIX", "CONDA_DEFAULT_ENV", "UV_PROJECT_ENVIRONMENT", "PIP_TARGET", "PIP_PREFIX", "PIP_USER"];
+
+/**
+ * The user's environment without anything that leads back to their checkout. Keys and settings
+ * stay, since a measurement may need them.
+ */
+function copyEnv(root, dir, setup) {
+  const env = cleanEnv();
+  // Without setup, an active Python environment is only read, so its tools may stay on PATH.
+  const tools = !setup && env.VIRTUAL_ENV ? join(env.VIRTUAL_ENV, "bin") : null;
+  const leads = (part) => part.includes(root) || (part.startsWith("/") && existsSync(part) && within(root, realpathSync(part)));
+  for (const [key, value] of Object.entries(env)) {
+    const parts = value.split(":");
+    const kept = parts.filter((p) => p === tools || !leads(p));
+    if (SHARED.includes(key) || (kept.length < parts.length && !(/PATH$/.test(key) && kept.length))) delete env[key];
+    else env[key] = kept.join(":");
+  }
+  const target = join(dir, "target");
+  return { ...env, PWD: dir, PYTHONDONTWRITEBYTECODE: "1", CARGO_TARGET_DIR: target, CARGO_BUILD_TARGET_DIR: target };
+}
+
+const isPython = (dir) => has(dir, "pyproject.toml", "setup.py", "setup.cfg") || readdirSync(dir).some((n) => /\.py$|^requirements.*\.txt$/.test(n));
+
+/** Setup may install Python packages, so it gets an environment of its own to put them in. */
+async function ownPython(dir, env) {
+  const home = join(dir, ".git/entropy-venv");
+  const made = await runArgv(["python3", "-m", "venv", home], { cwd: dir, env });
+  if (made.code !== 0) throw bad("base_not_measured", `cannot make a Python environment for the copy: ${errorLine(made)}`);
+  return { ...env, VIRTUAL_ENV: home, PATH: `${join(home, "bin")}:${env.PATH}` };
+}
+
 /** An editable install makes Python in any folder import the user's checkout. */
-function refuseEditablePython(root, dir, commands) {
-  if (!has(dir, "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt") && !commands.some((c) => /python/.test(c[0]))) return;
-  if (!commands.some((c) => /^(?:python[\d.]*|pytest)$/.test(c[0].split("/").pop()))) return;
+function refuseEditablePython(root, dir, commands, env) {
+  // These tools make an environment per project folder, whatever is active.
+  if (commands.length && commands.every((c) => /^(?:uvx?|tox|nox|hatch|pdm)$/.test(c[0]))) return;
   const script = `import glob,site,sys
 for d in set(site.getsitepackages()+[site.getusersitepackages()]+[p for p in sys.path if p.endswith("-packages")]):
     for f in glob.glob(d+"/*.pth")+glob.glob(d+"/*.egg-link")+glob.glob(d+"/__editable__*")+glob.glob(d+"/*.dist-info/direct_url.json"):
         try:
-            if any(r in open(f, errors="ignore").read() for r in sys.argv[1:]): print(f)
+            if sys.argv[1] in open(f, errors="ignore").read(): print(f)
         except OSError: pass`;
-  try {
-    const found = execFileSync("python3", ["-c", script, root], { cwd: dir, env: cleanEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    if (found) throw bad("base_not_measured", `Python has this project installed in editable form (${found.split("\n")[0]}), so both sides would import your checkout. Run the checks through a tool that makes its own environment, such as "uv run"`);
-  } catch (err) {
-    if (err.code === "base_not_measured") throw err;
-  }
+  const looked = spawnSync("python3", ["-c", script, root], { cwd: dir, env, encoding: "utf8" });
+  const found = looked.stdout?.trim();
+  if (found) throw bad("base_not_measured", `Python has this project installed in editable form (${found.split("\n")[0]}), so both sides would import your checkout. Set "setup" to the command that installs its packages, or run the checks with a tool that makes its own environment, such as "uv run"`);
 }
 
 /** What a sparse or partial clone needs, so that the copy holds the same files as the user's. */
@@ -400,14 +431,14 @@ export async function withCopy(top, commit, { setup, commands = [] }, body) {
     matchClone(root, dir, commit);
     git(dir, ["update-ref", "--no-deref", "HEAD", commit]);
     git(dir, ["reset", "-q", "--hard"]);
-    refuseEditablePython(root, dir, commands);
-    // The user's own tools must not be found through a PATH that some package script set up.
-    const env = { PATH: (process.env.PATH || "").split(":").filter((p) => !(within(root, p) && p.includes("node_modules"))).join(":"), PYTHONDONTWRITEBYTECODE: "1" };
-    if (!setup) clonePackages(root, dir);
-    else {
+    clonePackages(root, dir, setup);
+    let env = copyEnv(root, dir, setup);
+    if (setup && isPython(dir)) env = await ownPython(dir, env);
+    if (setup) {
       const ran = await runArgv(setup, { cwd: dir, env, timeoutMs: 600_000 });
       if (ran.code !== 0) throw bad("base_not_measured", `setup failed in a clean copy: ${errorLine(ran)}`);
     }
+    if (isPython(dir)) refuseEditablePython(root, dir, commands, env);
     return await body(dir, env);
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
@@ -441,8 +472,10 @@ async function proveFixes({ cwd, base, config, commits, out }) {
       continue;
     }
     const at = (ref) => git(cwd, ["rev-parse", ref]).trim();
-    const runAll = (commit, overlay) => withCopy(cwd, commit, copyOptions(config), async (dir, env) => {
+    const code = fix.files.filter((p) => isSource(p) && !isTestFile(p));
+    const runAll = (commit, overlay, without = []) => withCopy(cwd, commit, copyOptions(config), async (dir, env) => {
       if (overlay) git(dir, ["checkout", "-q", overlay, "--", ...files]);
+      for (const path of without) rmSync(join(dir, path), { force: true });
       const results = [];
       for (const c of tests) results.push(await runCheck(c, config, dir, env));
       return results;
@@ -455,7 +488,10 @@ async function proveFixes({ cwd, base, config, commits, out }) {
         if (old.some((r, i) => r.status === "FAIL" && fixed[i].status === "PASS")) continue;
         unclear(`the tests of "${fix.name}" fail in a clean copy even with the fix, so they prove nothing about it there`);
       } else if (old.every((r) => r.status === "PASS") && ran(old) > ran(await runAll(at(fix.before)))) {
-        out.findings.push({ check: "fix-proof", rule: "vacuous-fix", path: files[0], message: `the tests added by "${fix.name}" also pass on the code before it`, fix: "Write the test so that it fails without the fix." });
+        // Before blaming the test, ask whether it loads this copy's code at all.
+        const gone = await runAll(at(fix.before), at(fix.after), code);
+        if (gone.every((r) => r.status === "PASS")) unclear(`the tests of "${fix.name}" pass even with the fixed files taken away, so they do not load them, or load them from somewhere else`);
+        else out.findings.push({ check: "fix-proof", rule: "vacuous-fix", path: files[0], message: `the tests added by "${fix.name}" also pass on the code before it`, fix: "Write the test so that it fails without the fix." });
       } else unclear(`nothing shows that the changed tests of "${fix.name}" ran on the old code`);
     } catch (err) {
       if (err.code !== "base_not_measured") throw err;
@@ -475,7 +511,11 @@ async function compareWithBase({ cwd, base, config, head, commits, out }) {
       if (r.status === "TIMEOUT" && b.status === "PASS") Object.assign(r, { status: "FAIL", reason: "timeout_fail", tail: `${r.id} finished on the base and now runs out of time` });
       if (r.kind !== "test" || !r.total) continue;
       if (b.status !== "PASS") out.warnings.push({ code: "base-not-measured", message: `${r.id} does not pass in a clean copy of the base (${b.reason}), so check yourself that no test was dropped` });
-      if (r.total - r.skipped < b.total - b.skipped) {
+      const drop = b.total - b.skipped - (r.total - r.skipped);
+      // On a red base, a test set aside with a written reason is the way on, not a loss.
+      const aside = b.status === "FAIL" ? Math.min(r.skipped - b.skipped, out.warnings.filter((w) => w.rule === "test-off").length) : 0;
+      if (drop > 0 && drop <= aside) out.warnings.push({ code: "tests-set-aside", message: `${drop} test(s) of ${r.id} skipped with a reason, on a base that was red` });
+      else if (drop > 0) {
         const note = commits.map((c) => /^Tests-Removed:\s*(\S.{4,})$/im.exec(c.body)?.[1]).find(Boolean);
         const message = `${r.id} ran ${r.total - r.skipped} tests, the base ran ${b.total - b.skipped}`;
         if (note) out.warnings.push({ code: "tests-dropped", message: `${message}; reason given: ${note}` });

@@ -19,14 +19,14 @@ model or a harness, print one line of JSON with a score per case instead:
 ```
 
 `groups` names the source item each case came from, so copies count once. `activations` says how
-often the changed part ran. `answers_by` is `person` or `record`, never the system itself.
+often the changed part ran; for a removal, how often it ran before. `answers_by` is `person` or `record`, never the system itself.
 
 | Setting | Meaning |
 | --- | --- |
 | `min_effect` | Smallest gain worth having, in the metric's own unit: `5` for milliseconds, `0.02` for a 0 to 1 score |
 | `harness` | Every file that decides the score, with its cases. Files the commands name are added for you |
-| `setup` | Makes what git ignores in each copy: weights, a build, packages other than `node_modules` |
-| `goal` | `better` (default), or `simpler`: less of our own code and no worse. Use it to remove scaffolding |
+| `setup` | Makes what git ignores in each copy: weights, a build, Python packages. `node_modules` is cloned first. Needed when the change alters dependencies |
+| `goal` | `better` (default), or `simpler`: fewer lines of code, scripts, prompts or settings, and no worse. Use it to remove scaffolding. Tests, docs and lockfiles do not count |
 | `min_cases`, `max_attempts` | Fewest independent cases (10), and tries before the exam is worn out (20) |
 
 ## Before the first try
@@ -41,7 +41,9 @@ often the changed part ran. `answers_by` is `person` or `record`, never the syst
 ## What the verdict checks, in order
 
 Same measuring files on both sides, the change really ran, the guard holds, held-out cases hold,
-the gain beats `min_effect`, and the gain beats the noise. The bar rises with every try at one exam.
+the gain beats `min_effect`, and the gain beats the noise between cases and between runs. The bar
+rises with every try at one exam, on any branch: where scores repeat exactly, 3 runs do for the first
+try, 4 for the second and 7 for the twentieth.
 
 ## How a loop fools itself
 

@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { alphaFor, caseBound, checkSpec, judge, runBound } from "../scripts/climb.mjs";
+import { alphaFor, caseBound, checkSpec, compare, judge, parseMeasure, runBound } from "../scripts/climb.mjs";
 import { git, REPO_ROOT, runNode, tmpDir, write } from "./helpers.mjs";
 
 const CLIMB = join(REPO_ROOT, "scripts/climb.mjs");
@@ -97,6 +97,28 @@ describe("simpler means less code to look after", () => {
     assert.equal(climb(more, { goal: "simpler" }).verdict, "INVALID");
   });
 
+  it("lets the removed part stop running, and counts prompts and shell scripts", () => {
+    const uses = 'import { existsSync } from "node:fs";\nconsole.log(JSON.stringify({ value: 7, activations: existsSync("hook.sh") ? 12 : 0 }));\n';
+    const remove = (base) => {
+      const dir = repo(10, { base: { "eval.mjs": uses, ...base } });
+      git(dir, ["rm", "-q", ...Object.keys(base)]);
+      save(dir, "remove");
+      return dir;
+    };
+    const r = climb(remove({ "hook.sh": "echo a\n".repeat(40), "prompts/system.md": "Always.\n".repeat(20) }), { goal: "simpler" });
+    assert.equal(r.verdict, "KEEP", r.text);
+    const never = climb(remove({ "unused.sh": "echo a\n".repeat(40) }), { goal: "simpler" });
+    assert.equal(never.verdict, "INVALID", "a part that never ran before says nothing about the exam");
+    assert.equal(climb(remove({ "README.md": "docs\n".repeat(40), "docs/a.md": "docs\n".repeat(40), "hook.sh": "" }), { goal: "simpler" }).verdict, "INVALID", "docs are not code to look after");
+  });
+
+  it("gives held-out results the same room for noise as the rest", () => {
+    const held = (n) => ({ base: { "held.mjs": 'import { readFileSync } from "node:fs";\nconsole.log(Number(readFileSync("held", "utf8")));\n', held: "50" }, head: { held: String(n) } });
+    const run = (n) => climb(repo(5, held(n)), { held_out: ["node", "held.mjs"], harness: ["eval.mjs", "held.mjs"] });
+    assert.equal(run(50.4).verdict, "KEEP", "a loss below min_effect is not a loss");
+    assert.equal(run(52).verdict, "REVERT");
+  });
+
   it("lets held-out results stay the same", () => {
     const r = climb(repo(5, { base: { "held.mjs": "console.log(7);\n" } }), { held_out: ["node", "held.mjs"] });
     assert.equal(r.verdict, "KEEP", r.text);
@@ -113,6 +135,8 @@ describe("the judge is out of reach of the change", () => {
     const pkg = (cmd) => ({ "package.json": JSON.stringify({ scripts: { bench: cmd } }) });
     const script = climb(repo(30, { base: pkg("node eval.mjs"), head: pkg("echo 0") }), { metric: ["npm", "run", "-s", "bench"] });
     assert.equal(script.verdict, "INVALID", script.text);
+    const heldScript = climb(repo(5, { base: pkg("node eval.mjs"), head: pkg("echo 0") }), { held_out: ["npm", "run", "-s", "bench"] });
+    assert.equal(heldScript.verdict, "INVALID", heldScript.text);
     const dir = repo(5);
     git(dir, ["mv", "eval.mjs", "eval2.mjs"]);
     save(dir, "move");
@@ -148,6 +172,35 @@ describe("the log remembers every attempt", () => {
   });
 });
 
+describe("noise that moves a whole run together", () => {
+  it("is not taken for a gain, however many cases there are", () => {
+    // Every case shifts by the mood of the run; the change itself does nothing.
+    let seed = 3;
+    const mood = () => ((seed = (seed * 48271) % 2147483647) / 2147483647 - 0.5) * 0.4;
+    const side = () => Array.from({ length: 5 }, () => {
+      const shift = mood();
+      return parseMeasure(JSON.stringify({ cases: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [i, 0.5 + shift])) }));
+    });
+    let kept = 0;
+    for (let i = 0; i < 200; i++) {
+      const r = compare({ before: side(), after: side() }, { direction: "higher" }, alphaFor(1), false);
+      if (r.bound > 0 && r.gain >= 0.02) kept++;
+    }
+    assert.ok(kept / 200 < 0.05, `${kept} of 200 null changes were kept`);
+  });
+  it("counts tries across branches", () => {
+    const dir = repo(5);
+    climb(dir);
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-m", "ledger"]);
+    git(dir, ["switch", "-q", "main"]);
+    git(dir, ["switch", "-q", "-c", "other"]);
+    write(dir, "knob.json", "4");
+    save(dir, "other try");
+    assert.equal(climb(dir, { id: "c9" }).attempt, 2);
+  });
+});
+
 describe("bad input is never in the change's favour", () => {
   it("names each problem", () => {
     const cases = [
@@ -164,7 +217,8 @@ describe("the arithmetic", () => {
   it("uses the small-sample bound, not 1.96", () => {
     // gains 1, 2, 3: mean 2, sd 1, one-sided t(0.95, 2) = 2.920
     assert.ok(Math.abs(runBound([1, 2, 3], 0.05) - (2 - 2.92 / Math.sqrt(3))) < 0.01);
-    assert.equal(runBound([2, 2, 2], 0.05, true), 2, "a metric shown to repeat exactly has no noise");
+    assert.equal(runBound([2, 2, 2], 0.05, 0.25 ** 3), 2, "each side gave one number every time");
+    assert.equal(runBound([2, 2, 2], alphaFor(5), 0.25 ** 3), -Infinity, "but that is luck often enough by the fifth try");
     assert.equal(runBound([2, 2, 2], 0.05), -Infinity, "three equal gains from a noisy metric may be luck");
     assert.ok(runBound([1, 2, 3], 0.05 / 4) < runBound([1, 2, 3], 0.05), "more attempts must raise the bar");
   });

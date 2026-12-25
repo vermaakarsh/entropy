@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { git, REPO_ROOT, runNode, tmpDir, write } from "./helpers.mjs";
 
@@ -73,6 +73,63 @@ describe("the user's own files are never touched", () => {
     await new Promise((r) => setTimeout(r, 100));
     assert.throws(() => process.kill(metric, 0), /ESRCH/, "the metric is still running");
     assert.deepEqual(readdirSync(temp).filter((n) => n.startsWith("entropy-")), []);
+  });
+});
+
+describe("a copy has an environment of its own", () => {
+  const have = (tool) => !spawnSync(tool, ["--version"]).error;
+  const withEnv = (dir, env, more = {}) => {
+    const r = spawnSync(process.execPath, [CLIMB, specFile(more), "--json"], { cwd: dir, encoding: "utf8", env: { ...process.env, NODE_TEST_CONTEXT: "", ...env } });
+    return { code: r.status, text: r.stdout + r.stderr, ...(r.stdout ? JSON.parse(r.stdout) : {}) };
+  };
+
+  it("inherits nothing that points at the checkout, and no shared place to build or install", () => {
+    const show = 'const e = process.env;\nconst bad = Object.entries(e).filter(([k, v]) => v.includes(process.argv[2]) || ["VIRTUAL_ENV", "CONDA_PREFIX", "UV_PROJECT_ENVIRONMENT", "PIP_TARGET", "PIP_PREFIX"].includes(k)).map(([k]) => k);\nif (!e.CARGO_TARGET_DIR.startsWith(process.cwd())) bad.push("CARGO_TARGET_DIR");\nif (e.API_KEY_FOR_EVAL !== "kept") bad.push("API_KEY_FOR_EVAL");\nif (bad.length) throw new Error("leaks: " + bad.join());\nconsole.log(1);\n';
+    const dir = realpathSync(repo({ "show.mjs": show, "only-here.txt": "1\n" }, { "only-here.txt": "2\n" }));
+    const env = { PYTHONPATH: `${dir}/src:/opt/other`, NODE_PATH: `${dir}/lib`, MY_CONFIG: `${dir}/config.toml`, VIRTUAL_ENV: "/somewhere/venv", CONDA_PREFIX: "/somewhere/conda", UV_PROJECT_ENVIRONMENT: "/somewhere/uv", PIP_TARGET: "/somewhere/pip", PIP_PREFIX: "/somewhere/pip", CARGO_TARGET_DIR: "/somewhere/target", API_KEY_FOR_EVAL: "kept" };
+    const r = withEnv(dir, env, { metric: ["node", "show.mjs", dir.split("/").pop()], harness: ["show.mjs"] });
+    assert.doesNotMatch(r.text, /leaks/);
+    assert.match(r.reasons.join(), /never reached/, "the metric ran on both sides");
+  });
+
+  it("installs Python packages into the copy, not into the active environment", { skip: !have("python3") && "python3 is not installed" }, () => {
+    const pkg = (version) => ({ "dep/setup.py": `from setuptools import setup\nsetup(name="entropy-dep", version="${version}", py_modules=["entropy_dep"])\n`, "dep/entropy_dep.py": `V = ${version}\n` });
+    // No index and no build tools needed: the "installer" writes where the active Python keeps packages.
+    const install = 'import shutil, sysconfig\nshutil.copy("dep/entropy_dep.py", sysconfig.get_paths()["purelib"])\n';
+    const dir = repo({ ...pkg("10"), "requirements.txt": "", "install.py": install, "eval.py": "import entropy_dep\nprint(entropy_dep.V)\n" }, pkg("5"));
+    const venv = join(tmpDir("venv-"), "v");
+    execFileSync("python3", ["-m", "venv", "--without-pip", venv]);
+    const bin = join(venv, "bin");
+    execFileSync(join(bin, "python3"), ["install.py"], { cwd: dir });
+    const r = withEnv(dir, { VIRTUAL_ENV: venv, PATH: `${bin}:${process.env.PATH}` }, { setup: ["python3", "install.py"], metric: ["python3", "eval.py"], harness: ["eval.py"] });
+    assert.deepEqual([r.before, r.after, r.verdict], [10, 5, "KEEP"], r.text);
+    assert.equal(execFileSync(join(bin, "python3"), ["-c", "import entropy_dep; print(entropy_dep.V)"], { encoding: "utf8" }).trim(), "5", "the active environment was changed");
+  });
+
+  it("refuses an editable install however the tests are started", { skip: !have("python3") && "python3 is not installed" }, () => {
+    const dir = repo({ "pyproject.toml": "", "src/demo.py": "V = 10\n", "eval.py": "import demo\nprint(demo.V)\n", Makefile: "score:\n\t@python3 eval.py\n" }, { "src/demo.py": "V = 1000\n" });
+    const venv = join(tmpDir("venv-"), "v");
+    execFileSync("python3", ["-m", "venv", "--without-pip", venv]);
+    const python = join(venv, "bin/python3");
+    const site = execFileSync(python, ["-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"], { encoding: "utf8" }).trim();
+    writeFileSync(join(site, "demo.pth"), `${realpathSync(dir)}/src\n`);
+    const env = { VIRTUAL_ENV: venv, PATH: `${join(venv, "bin")}:${process.env.PATH}` };
+    for (const metric of [["python3", "eval.py"], ["make", "score"]]) {
+      const r = withEnv(dir, env, { id: metric[0], metric, harness: ["eval.py", "Makefile"] });
+      assert.equal(r.verdict, "INVALID", r.text);
+      assert.match(r.reasons.join(), /editable/);
+    }
+  });
+
+  it("keeps installed packages when setup makes something else", () => {
+    const dir = repo({ "eval.mjs": 'import "dep";\nimport { readFileSync } from "node:fs";\nreadFileSync("weights.bin");\nconsole.log(Number(readFileSync("knob", "utf8")));\n', knob: "10" }, { knob: "5" });
+    write(dir, "node_modules/dep/package.json", '{"name":"dep","main":"i.js"}');
+    write(dir, "node_modules/dep/i.js", "");
+    const r = climb(dir, { setup: ["node", "-e", 'require("fs").writeFileSync("weights.bin", "w")'] });
+    assert.equal(r.verdict, "KEEP", r.text);
+    const changed = repo({ "eval.mjs": readKnob, knob: "10", "package-lock.json": "1" }, { knob: "5", "package-lock.json": "2" });
+    write(changed, "node_modules/dep/i.js", "");
+    assert.match(climb(changed).reasons.join(), /dependencies.*setup/, "both sides would get the new version's packages");
   });
 });
 
