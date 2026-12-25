@@ -68,8 +68,9 @@ What `gate.mjs run` holds, with no setting to turn it off:
 - It finds the base and uses the **base's** rules. Rules the branch adds run too.
 - It scans committed, uncommitted and untracked lines, and secrets in any commit on the branch. A value
   under a name such as `token` is reported unless it is clearly words, a reference or a version; add a
-  harmless one to `known_safe`. What looks like a label is missed: a secret made only of plain words, a
-  token of words with a number set apart (`blue-orange-77`), and 1 in 10 random values of 8 small letters.
+  harmless one to `known_safe`. What looks like a label is missed: a secret made only of plain words, one
+  in another script such as Chinese or Cyrillic, a token of words with a number set apart
+  (`blue-orange-77`), and 1 in 10 random values of 8 small letters.
 - A red check never passes, not even when the base is red too: no program can be sure which failure
   is the old one. Skip each old failure, or its group, with a `reason: <why>` on that line. The suite
   is then green, the skips are listed, and a new failure shows. A test lost in any other way still fails.

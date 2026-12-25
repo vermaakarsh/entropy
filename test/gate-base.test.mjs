@@ -201,6 +201,25 @@ describe("a red check never passes", () => {
     assert.equal(lost.code, 1, lost.text);
     assert.match(lost.report.findings.find((f) => f.rule === "tests-dropped").message, /3 .*other way/, "three rows went with the skip");
 
+    // A mark that also shortens its test, or stands in a file that moved, explains that one test and no other.
+    const long = (first, more = 'it("b", () => {});\n') => `import { it } from "node:test";\nimport assert from "node:assert/strict";\n${first}\n${more}it("c", () => {});\nit("d", () => {});\n`;
+    const old = 'it("old", () => {\n  const n = 0;\n  assert.equal(n, 1);\n});';
+    const short = (word) => `it.${word}("old"); // reason: fails since May`;
+    const cut = (text, change = () => {}) => {
+      const dir = repo({ "package.json": JSON.stringify(all), "a.test.mjs": long(old) });
+      write(dir, "a.test.mjs", text);
+      change(dir);
+      commit(dir, "Set the old failure aside");
+      return gate(dir);
+    };
+    for (const word of ["todo", ["sk", "ip"].join("")]) {
+      const r = cut(long(short(word)));
+      assert.equal(r.code, 0, r.text);
+      assert.equal(cut(long(short(word), "")).code, 1, "b went with it");
+    }
+    const renamed = cut(long(old.replace("{", "{ // reason: fails since May").replace("it(", `it.${["sk", "ip"].join("")}(`)), (dir) => (write(dir, "test/keep.txt", ""), git(dir, ["mv", "a.test.mjs", "test/a.test.mjs"])));
+    assert.equal(renamed.code, 0, renamed.text);
+
     const moved = repo({ "package.json": JSON.stringify(all), "a.test.mjs": start, "c.test.mjs": testFile([["c", true]]), "b.test.mjs": testFile([["b1", true], ["b2", true]]) });
     write(moved, "a.test.mjs", skip(start));
     git(moved, ["mv", "b.test.mjs", "b.mjs"]);
@@ -215,7 +234,7 @@ describe("a red check never passes", () => {
   });
 
   it("knows a red base from a copy that lacks something, whatever a test prints", () => {
-    const old = (skip, log) => `import { describe, it } from "node:test";\nimport { readFileSync } from "node:fs";\ndescribe("old", ${skip ? "{ skip: true }, () => { // reason: the file was never committed" : "() => {"}\n  it("reads", () => readFileSync("never-committed.txt"));\n  it("too", () => {});\n});\nit("b", () => ${log ? 'console.log("ENOENT: no such file or directory, open /tmp/" + process.pid + "/cache")' : "{}"});\n`;
+    const old = (skip, log) => `import { describe, it } from "node:test";\nimport { readFileSync } from "node:fs";\ndescribe("old", ${skip ? "{ skip: true }, () => { // reason: the file was never committed" : "() => {"}\n  it("reads", () => readFileSync("never-committed.txt"));\n  it("too", () => {});\n});\nit("b", () => ${log ? 'console.log("ENOENT: no such file or directory, open \'/tmp/cache/" + Math.random().toString(36) + "\'")' : "{}"});\n`;
     for (const log of [true, false]) {
       const dir = repo({ "a.test.mjs": old(false, log) });
       write(dir, "notes.txt", "x\n");
@@ -395,6 +414,17 @@ describe("a fix is judged by its tests alone", () => {
     write(red, "a.test.mjs", vacuous);
     commit(red, "fix: v is two");
     assert.equal(gate(red).code, 1);
+    // Still red at the fix, and cleaned up later. The linter works in the copy, so nothing is unclear.
+    const later = withCheck({ "check.mjs": lint });
+    write(later, "v.mjs", `${v(1)}// leftover\n`);
+    commit(later, "Leave something behind");
+    write(later, "v.mjs", `${v(2)}// leftover\n`);
+    write(later, "a.test.mjs", vacuous);
+    commit(later, "fix: v is two");
+    write(later, "v.mjs", v(2));
+    commit(later, "Clean up");
+    const l = gate(later);
+    assert.equal(l.code, 1, l.text);
     // Red before, and it names the new test: nobody can tell which complaint is which.
     const both = `${lint.replace("throw new Error(", "process.exitCode = 1, console.log(")}if (readFileSync("a.test.mjs", "utf8").includes("two") && !readFileSync("v.mjs", "utf8").includes("2")) throw new Error("a.test.mjs: TS2345");\n`;
     const mixed = withCheck({ "check.mjs": both, "v.mjs": `${v(1)}// leftover\n` });

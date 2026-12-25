@@ -118,6 +118,10 @@ describe("a copy has an environment of its own", () => {
     // As `uv venv` and a Makefile's `.venv` target do: neither goes on when there is one.
     const made = measure('".venv"', ["sh", "-c", "test ! -e .venv && python3 -m venv --without-pip .venv"]);
     assert.equal(made.verdict, "KEEP", made.text);
+    // A check may name the .venv that every checkout of this project has, though setup only installs.
+    const named = withEnv(repo({ "eval.py": prefix('".venv"'), knob: "10" }, { knob: "5" }), {}, { setup: ["python3", "-c", "import sys; assert sys.prefix != sys.base_prefix"], metric: [".venv/bin/python", "eval.py"], harness: ["eval.py"] });
+    assert.equal(named.verdict, "KEEP", named.text);
+    assert.match(measure('".venv"', [".venv/bin/pip", "--version"]).reasons.join(), /no \.venv until setup makes/);
     const cause = measure('".venv"', ["sh", "-c", "echo 'error: Failed to create it' >&2; echo '  cause: it exists already' >&2; exit 2"]);
     assert.match(cause.reasons.join(), /Failed to create it.*it exists already/);
   });

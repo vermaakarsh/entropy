@@ -9,7 +9,7 @@
  * Exit: 0 PASS | 1 FAIL | 2 ERROR, could not decide | 3 BASE_RED, the base fails as well
  */
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -232,12 +232,15 @@ export function parseOutput(check, ran, root) {
 // What a program says when something it needs is not there, rather than when a test fails.
 const LACKS = /ENOENT|no such file or directory|no module named|command not found|no required module provides|(?:can(?:no|')t|could(?: not|n't)|unable to) (?:find|resolve|load|open|read) (?:the )?(?:module|package|crate|file|library)/i;
 
-/** The first such line that only the copy prints. One that the checkout prints as well says nothing about the copy. */
-function onlyThere(copy, checkout) {
+/** The first such line that only the copy in `dir` prints. One that the checkout prints as well says nothing about the copy. */
+function onlyThere(copy, checkout, dir) {
+  const lines = (text) => text.split("\n").filter((l) => LACKS.test(l)).map((l) => l.slice(0, 2000));
   // Folders, times and line numbers differ from run to run.
   const plain = (line) => line.replace(/\S*[\\/](?=[^\\/\s])/g, "").replace(/\d+/g, "").trim();
-  const known = new Set(checkout.split("\n").map(plain));
-  return copy.split("\n").find((l) => LACKS.test(l) && !known.has(plain(l)))?.trim();
+  const known = new Set(lines(checkout).map(plain));
+  // A file missing outside the copy, such as a temporary one, is missing for both.
+  const outside = (l) => /(?:ENOENT|no such file or directory).*?['"\s]\/[^\s/]+\//i.test(l) && !l.includes(dir);
+  return lines(copy).find((l) => !outside(l) && !known.has(plain(l)))?.trim();
 }
 
 async function runCheck(check, config, cwd, env) {
@@ -470,11 +473,14 @@ export async function withCopy(top, commit, { setup, commands = [] }, body) {
     let env = copyEnv(roots, dir, setup);
     if (setup) {
       env = await ownPython(box, dir, env, setup);
-      appendFileSync(join(dir, ".git/info/exclude"), "/.venv/\n");
+      appendFileSync(join(dir, ".git/info/exclude"), "/.venv\n");
       const ran = await runArgv(setup, { cwd: dir, env, timeoutMs: 600_000 });
-      if (ran.code !== 0) throw bad("base_not_measured", `setup failed in a clean copy: ${errorLine(ran)}`);
-      const home = [dir, box].map((d) => join(d, ".venv")).find((d) => existsSync(join(d, "bin/python")));
-      if (home) env = activate(home, env);
+      const why = errorLine(ran);
+      if (ran.code !== 0) throw bad("base_not_measured", `setup failed in a clean copy: ${why}${/\.venv\b/.test(why) && LACKS.test(why) ? "; there is no .venv until setup makes one" : ""}`);
+      // Setup may have made a .venv. If not, the one above gets that name too, for checks that call `.venv/bin/python`.
+      const [home, above] = [dir, box].map((d) => join(d, ".venv"));
+      if (existsSync(above) && !lstatSync(home, { throwIfNoEntry: false })) symlinkSync(above, home);
+      if (existsSync(join(home, "bin/python"))) env = activate(home, env);
     }
     refuseEditablePython(roots, dir, commands, env);
     return await body(dir, env);
@@ -535,7 +541,9 @@ async function proveFixes({ cwd, base, config, commits, out }) {
       const alone = await runAll(at(fix.before), null, others);
       const fixed = await runAll(at(fix.after), null, others);
       if (seen.some((r, i) => failed(r) && passed(alone[i]) && passed(fixed[i]))) return { proven: true };
-      const stuck = seen.find((r, i) => !passed(r) && !(failed(r) && passed(fixed[i])));
+      // If a later commit made the check green, it does work in a copy, and the fault it reported was in the code.
+      const works = fixed.every(passed) ? fixed : await runAll(at("HEAD"), null, others);
+      const stuck = seen.find((r, i) => !passed(r) && !passed(works[i]));
       if (stuck) return { why: `the tests of "${fix.name}" pass on the code before it, and ${stuck.id} cannot say more, because it does not work in a clean copy (${stuck.reason}); "setup" can make what the copy lacks` };
       const names = files.map((p) => basename(p));
       const mixed = seen.find((r) => failed(r) && r.output.split("\n").some((l) => names.some((n) => l.includes(n)) && !l.includes('"compiler-artifact"')));
@@ -567,29 +575,35 @@ async function proveFixes({ cwd, base, config, commits, out }) {
 
 /**
  * Rebuild this branch as it is now, committed or not, in `dir`, but with the marks that set tests
- * aside taken out. What still runs then shows whether the marks explain the whole drop.
+ * aside taken out. What still runs then shows whether the marks explain the whole drop. Returns how
+ * many marks stayed, because lines went with them. Each of those explains one test.
  */
 function liftMarks(cwd, base, change, marks, dir) {
   for (const { status, path } of change.files) {
     rmSync(join(dir, path), { recursive: true, force: true });
     if (status !== "D") cpSync(join(cwd, path), join(dir, path), { recursive: true, verbatimSymlinks: true });
   }
+  const renamed = git(cwd, ["diff", "--no-ext-diff", "--find-renames", "--diff-filter=R", "--name-status", "-z", base.commit]).split("\0");
+  let stayed = 0;
   for (const path of new Set(marks.map((m) => m.path))) {
-    if (tryGit(cwd, ["cat-file", "-e", `${base.commit}:${path}`]) === null) continue; // a new file set nothing aside
+    const before = renamed[renamed.indexOf(path) - 1] ?? path;
+    if (tryGit(cwd, ["cat-file", "-e", `${base.commit}:${before}`]) === null) continue; // a new file set nothing aside
     const marked = new Set(marks.filter((m) => m.path === path).map((m) => m.line));
-    const old = git(cwd, ["show", `${base.commit}:${path}`]).split("\n");
+    const old = git(cwd, ["show", `${base.commit}:${before}`]).split("\n");
     const lines = readFileSync(join(cwd, path), "utf8").split("\n");
-    const diff = git(cwd, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "-U0", base.commit, "--", path]);
+    const diff = git(cwd, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "-U0", base.commit, "--", before, path]);
     // From the end, so that the line numbers above stay right.
     for (const hunk of [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].reverse()) {
       const [from, gone, to, added] = hunk.slice(1).map((n) => Number(n ?? 1));
       const at = Array.from({ length: added }, (_, i) => i).filter((i) => marked.has(to + i));
       // Lines changed one for one go back alone. A mark that took more lines goes with all of them.
       if (gone === added) for (const i of at) lines[to - 1 + i] = old[from - 1 + i];
-      else if (at.length && gone < added) lines.splice(to - 1, added, ...old.slice(from - 1, from - 1 + gone));
+      else if (gone > added) stayed += at.length;
+      else if (at.length) lines.splice(to - 1, added, ...old.slice(from - 1, from - 1 + gone));
     }
     writeFileSync(join(dir, path), lines.join("\n"));
   }
+  return stayed;
 }
 
 /** Run on the base what the head's result has to be held against: test counts, and what is red or slow. */
@@ -601,7 +615,7 @@ async function compareWithBase({ cwd, base, config, head, commits, change, out }
   await withCopy(cwd, base.commit, copyOptions(config), async (dir, env) => {
     for (const r of need) {
       const b = await runCheck(checkOf(r), config, dir, env);
-      const lacks = b.status === "FAIL" && (onlyThere(b.output, r.output) || (b.total === 0 && r.total > 0 && "no test ran there"));
+      const lacks = b.status === "FAIL" && (onlyThere(b.output, r.output, dir) || (b.total === 0 && r.total > 0 && "no test ran there"));
       // Then the copy fails for a reason of its own, which does not show that the base is red as well.
       if (lacks && r.status === "FAIL") Object.assign(b, { status: "ERROR", reason: `the copy lacks something; "setup" can make it: ${lacks}` });
       r.base = { status: b.status, total: b.total, skipped: b.skipped };
@@ -617,8 +631,8 @@ async function compareWithBase({ cwd, base, config, head, commits, change, out }
   if (marks.length && red.length) {
     try {
       await withCopy(cwd, git(cwd, ["rev-parse", "HEAD"]).trim(), copyOptions(config), async (dir, env) => {
-        liftMarks(cwd, base, change, marks, dir);
-        for (const { r } of red) lifted.set(r.id, count(await runCheck(checkOf(r), config, dir, env)));
+        const stayed = liftMarks(cwd, base, change, marks, dir);
+        for (const { r } of red) lifted.set(r.id, count(await runCheck(checkOf(r), config, dir, env)) + stayed);
       });
     } catch (err) {
       if (err.code !== "base_not_measured") throw err; // Without this answer the drop stands.
