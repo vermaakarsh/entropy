@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { RULES, compileRepoRules, readChange, scanLines } from "../scripts/rules.mjs";
+import { RULES, compileRepoRules, isOurCode, isTestFile, readChange, scanLines } from "../scripts/rules.mjs";
 import { git, initGit, tmpDir, write } from "./helpers.mjs";
 
 const hits = (path, text, rules = RULES) => scanLines([{ path, line: 1, text }], { rules }).findings.map((f) => f.rule);
@@ -59,8 +59,12 @@ describe("secrets", () => {
   it("tells generated values from words, whatever the letter case", () => {
     let seed = 11;
     const next = (n) => (seed = (seed * 48271) % 2147483647) % n;
-    const sets = { lower: ["abcdefghijklmnopqrstuvwxyz", 16], "lower and digits": ["abcdefghijklmnopqrstuvwxyz0123456789", 16], hex: ["0123456789abcdef", 32], base32: ["ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 16], base62: ["ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 24] };
-    for (const [name, [letters, size]] of Object.entries(sets)) {
+    const lower = "abcdefghijklmnopqrstuvwxyz";
+    const upper = lower.toUpperCase();
+    const all = `${lower}${upper}0123456789`;
+    const sets = [[lower, 12], [lower, 16], [`${lower}0123456789`, 12], [`${lower}0123456789`, 16], [`${lower}${upper}`, 10], [`${lower}${upper}`, 12], [`${lower}${upper}`, 16], [all, 10], [all, 12], [all, 16], [all, 24], [`${all}!@%^&*-_`, 12], [`${all}+/`, 12], ["0123456789abcdef", 32], [`${upper}234567`, 16], ["0123456789", 14]];
+    for (const [letters, size] of sets) {
+      const name = `${size} of ${letters.slice(0, 40)}`;
       let missed = 0;
       for (let i = 0; i < 500; i++) {
         const random = Array.from({ length: size }, () => letters[next(letters.length)]).join("");
@@ -68,8 +72,15 @@ describe("secrets", () => {
       }
       assert.ok(missed <= 25, `${name}: ${missed} of 500 missed`);
     }
-    const words = "ForgotPassword ResetPasswordScreen AuthTokenRepository TOKEN_REPOSITORY AccessTokenGuard auth.password.reset.title #/components/schemas/TokenResponse my-release-postgres CODECOV_TOKEN CsrfTokenInterceptor passwordResetEmailTemplate x-csrf-token OAuth2ClientSecretPost Kennwort Wachtwoord Zugangsdaten contraseña lösenord kubernetes.io/service-account-token".split(" ");
-    for (const word of words) assert.deepEqual(hits("a.ts", j("const pass", `word = "${word}"`)), [], word);
+    const words = "ForgotPassword ResetPasswordScreen AuthTokenRepository TOKEN_REPOSITORY AccessTokenGuard auth.password.reset.title #/components/schemas/TokenResponse my-release-postgres CODECOV_TOKEN CsrfTokenInterceptor passwordResetEmailTemplate x-csrf-token OAuth2ClientSecretPost Kennwort Wachtwoord Zugangsdaten contraseña lösenord kubernetes.io/service-account-token my-secret id_token Пароль123 https://login.example.test/common/oauth2/v2.0/token arn:aws:secretsmanager:us-east-1:123456789012:secret:app-AbCdEf MATRIX_${token}_ACCESS_TOKEN QWEN_CLI_API_KEY github_webhook tok-${suffix}".split(" ");
+    for (const word of words) assert.deepEqual(hits("a.ts", j("const tok", `en = "${word}"`)), [], word);
+    const labels = ["ForgotPassword", "auth.password.reset.title", "Passwort", "Password:", "/reset-password/:token"];
+    for (const word of labels) assert.deepEqual(hits("a.ts", j("pass", `word: "${word}"`)), [], word);
+    // Under the name password, a digit or a symbol among the words is enough to report it.
+    for (const chosen of ["Winter2024!Sale", "S3cure!Pass", "MyCompany2024!", "Company2024", "84129465730218"]) {
+      assert.ok(hits("a.ts", j("const pass", `word = "${chosen}"`)).length, chosen);
+      assert.ok(hits(".env", j("ADMIN_PASS", `WORD=${chosen}`)).length, chosen);
+    }
   });
 
   it("accepts one exact known-safe value by its hash, never by a comment", () => {
@@ -130,8 +141,9 @@ describe("suppressions", () => {
     const written = [
       ["a.test.js", j('test.sk', 'ip("c", () => {}); // reason: "needs a server"')], ["a.ts", j("// @ts-", 'ignore reason: "legacy types"')], ["a.ts", j("// @ts-", "ignore - doesn't type-check, reason: can't change it")],
       ["a.rs", j("#[ig", 'nore] // reason: "needs network"')], ["a.go", j("x() //no", "lint:errcheck // reason: `Close` never fails")], ["a.py", j("import x  # no", "qa: F401  it's fine, reason: can't remove")],
-      ["test_a.py", j('@pytest.mark.sk', 'ip(reason="fails since May")')],
+      ["test_a.py", j('@pytest.mark.sk', 'ip(reason="fails since May")')], ["a.rs", j("#[ig", 'nore = "needs a device"]')],
     ];
+    assert.equal(scanLines([{ path: "a.rs", line: 1, text: written.at(-1)[1] }], { rules: RULES }).warnings.length, 1, "shown, so that the count of tests set aside is right");
     for (const [path, text] of written) assert.deepEqual(hits(path, text), [], `${path}: ${text}`);
     assert.deepEqual(hits("a.js", j("// eslint-", "disable-next-line no-new -- the call registers itself")), [], "eslint's own form");
     const sql = compileRepoRules([{ id: "raw-sql", files: "\\.ts$", pattern: "query\\(`", fix: "Use the builder in db.ts", bad: "query(`x`)", good: "query(x)" }]);
@@ -147,5 +159,14 @@ describe("a repo's own rules", () => {
     assert.throws(() => compileRepoRules([{ ...rule, bad: "nothing" }]), /no-raw-sql.*does not catch/);
     assert.throws(() => compileRepoRules([{ ...rule, good: "query(`y`)" }]), /no-raw-sql.*also flags/);
     assert.throws(() => compileRepoRules([{ ...rule, fix: "" }]), /fix/);
+  });
+});
+
+describe("which files count", () => {
+  it("counts every kind of file a person looks after, and knows tests in many languages", () => {
+    for (const p of ["tools/tools.json", "a.cpp", "a.h", "Makefile", "Dockerfile", "bin/run", "main.tf", "a.lua", "app.ini", "prompts/system.md", "a.jl"]) assert.ok(isOurCode(p), p);
+    for (const p of ["README.md", "docs/a.json", "package-lock.json", "npm-shrinkwrap.json", "Cargo.lock", "cases.jsonl", "data.csv", "vendor/a.c", "a.generated.ts", "x/__snapshots__/a.snap", ".entropy/gate.mjs", "src/test/java/ATest.java"]) assert.ok(!isOurCode(p), p);
+    for (const p of ["src/FooTest.java", "spec/a_spec.rb", "a_test.cc", "FooTests.cs", "a.test.ts", "tests/a.rs"]) assert.ok(isTestFile(p), p);
+    for (const p of ["src/contest.java", "latest.cs", "src/Request.java"]) assert.ok(!isTestFile(p), p);
   });
 });

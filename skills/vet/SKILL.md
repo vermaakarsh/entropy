@@ -1,6 +1,6 @@
 ---
 name: vet
-description: Review a pull request in rounds that converge. Layer 0 gate first, then a written bar, proof-backed findings, an answer for each, and a re-read of only the new diff, stopping for the owner after three. Use when examining a changeset, answering review comments, or drafting the PR body.
+description: Review a pull request in rounds that converge. Layer 0 gate first, then readers chosen by risk, a written bar, proof-backed findings, an answer for each, and a re-read of only the new diff, stopping for the owner after three. Use when examining a changeset, answering review comments, or drafting the PR body.
 license: MIT
 ---
 
@@ -20,6 +20,21 @@ Run `node .entropy/gate.mjs run`. It finds the branch this one merges into, or a
 | 3 | the base is red as well | Repair it, or skip each old failure with a reason |
 
 Do not repeat what the gate decides. Oversized files are `WARN`, not a finding.
+
+## Who reads, and how deeply
+
+| The change | Readers | Depth |
+| --- | --- | --- |
+| Docs or a typo | The gate is enough. Where CI asks for a review, one quick read | low |
+| Ordinary | One, from another model family than the author, or a person | high |
+| Login, money, data loss, migration, a shared API | Two families, then one more who tries to disprove what they found | highest |
+| Answers to findings | One, on the new diff only | medium |
+| Rerunning a finding's command | The cheapest model that can run it | low |
+
+Take the riskiest row that fits. Short of budget, lower every depth one step, but never drop the second
+family. With only one family at hand, use a fresh context and say so in `checked`. Which model stands
+for which row goes in your agent's own settings, not here: names go stale. Depth is its reasoning
+setting. The rows are a starting point, not measured.
 
 ## A round
 

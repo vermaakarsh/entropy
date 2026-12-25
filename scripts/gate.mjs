@@ -9,7 +9,7 @@
  * Exit: 0 PASS | 1 FAIL | 2 ERROR, could not decide | 3 BASE_RED, the base fails as well
  */
 import { spawn, spawnSync } from "node:child_process";
-import { constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -229,6 +229,9 @@ export function parseOutput(check, ran, root) {
   }
 }
 
+// What a program says when something it needs is not there, rather than when a test fails.
+const LACKS = /ENOENT|No such file or directory|No module named|Cannot find (?:module|package)|command not found/;
+
 async function runCheck(check, config, cwd, env) {
   const started = Date.now();
   const ran = await runArgv(check.argv, { cwd, env, timeoutMs: check.timeout_ms || config.timeouts?.default_ms });
@@ -238,7 +241,7 @@ async function runCheck(check, config, cwd, env) {
   if (ran.timedOut) return { ...result, ...none, status: "TIMEOUT", reason: "timeout", tail: tail() };
   if (ran.missing) return { ...result, ...none, status: "ERROR", reason: "tool_missing", tail: `${check.argv[0]} was not found` };
   const { failed, ...counts } = parseOutput(check, ran, cwd);
-  if (ran.code !== 0 || failed) return { ...result, ...counts, status: "FAIL", reason: "check_failed", tail: tail() };
+  if (ran.code !== 0 || failed) return { ...result, ...counts, status: "FAIL", reason: "check_failed", lacks: LACKS.test(`${ran.stdout}\n${ran.stderr}`), tail: tail() };
   if (counts.total !== null && counts.total - counts.skipped < (check.min_count ?? config.min_count)) return { ...result, ...counts, status: "ERROR", reason: "no_units", tail: tail() };
   return { ...result, ...counts, status: "PASS", reason: "ok", tail: "" };
 }
@@ -354,51 +357,68 @@ function clonePackages(root, dir, setup) {
   }
 }
 
-// Places that many projects share. A copy that used them would install or build over the user's own.
-const SHARED = ["VIRTUAL_ENV", "CONDA_PREFIX", "CONDA_DEFAULT_ENV", "UV_PROJECT_ENVIRONMENT", "PIP_TARGET", "PIP_PREFIX", "PIP_USER"];
+// Settings of tools that install or build may name a place that other projects share, so a copy
+// gets none of them, except those that say where to fetch from, how to sign in or where to cache.
+const TOOL = /^(?:VIRTUAL_ENV$|PYTHONHOME$|(?:PIP|PIPENV|UV|PDM|HATCH|POETRY|CONDA|MAMBA|CARGO)_)/;
+const FETCH = /INDEX|URL|PROXY|REGISTR|TOKEN|USERNAME|PASSWORD|AUTH|CERT|HTTP|NET_|LINKS|CACHE|OFFLINE|CONFIG_FILE|TIMEOUT|RETR|^CARGO_HOME|^UV_PYTHON=[\d.]+$/;
+
+/** Does this text name the checkout? A neighbour such as app-tools beside app is not meant. */
+const naming = (roots) => {
+  const res = roots.map((r) => new RegExp(`${r.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.-])`));
+  return (text) => res.some((re) => re.test(text));
+};
 
 /**
  * The user's environment without anything that leads back to their checkout. Keys and settings
  * stay, since a measurement may need them.
  */
-function copyEnv(root, dir, setup) {
+function copyEnv(roots, dir, setup) {
   const env = cleanEnv();
   // Without setup, an active Python environment is only read, so its tools may stay on PATH.
-  const tools = !setup && env.VIRTUAL_ENV ? join(env.VIRTUAL_ENV, "bin") : null;
-  const leads = (part) => part.includes(root) || (part.startsWith("/") && existsSync(part) && within(root, realpathSync(part)));
+  const active = env.VIRTUAL_ENV && join(env.VIRTUAL_ENV, "bin");
+  const names = naming(roots);
+  const leads = (part) => names(part) || (part.startsWith("/") && existsSync(part) && names(realpathSync(part)));
   for (const [key, value] of Object.entries(env)) {
     const parts = value.split(":");
-    const kept = parts.filter((p) => p === tools || !leads(p));
-    if (SHARED.includes(key) || (kept.length < parts.length && !(/PATH$/.test(key) && kept.length))) delete env[key];
+    const kept = parts.filter((p) => (p === active ? !setup : !leads(p)));
+    if ((TOOL.test(key) && !FETCH.test(`${key}=${value}`)) || (kept.length < parts.length && !(/PATH$/.test(key) && kept.length))) delete env[key];
     else env[key] = kept.join(":");
   }
   const target = join(dir, "target");
-  return { ...env, PWD: dir, PYTHONDONTWRITEBYTECODE: "1", CARGO_TARGET_DIR: target, CARGO_BUILD_TARGET_DIR: target };
+  return { ...env, PWD: dir, PYTHONDONTWRITEBYTECODE: "1", CARGO_TARGET_DIR: target, CARGO_BUILD_TARGET_DIR: target, POETRY_VIRTUALENVS_IN_PROJECT: "true", PIPENV_VENV_IN_PROJECT: "1" };
 }
 
-const isPython = (dir) => has(dir, "pyproject.toml", "setup.py", "setup.cfg") || readdirSync(dir).some((n) => /\.py$|^requirements.*\.txt$/.test(n));
-
-/** Setup may install Python packages, so it gets an environment of its own to put them in. */
-async function ownPython(dir, env) {
-  const home = join(dir, ".git/entropy-venv");
-  const made = await runArgv(["python3", "-m", "venv", home], { cwd: dir, env });
-  if (made.code !== 0) throw bad("base_not_measured", `cannot make a Python environment for the copy: ${errorLine(made)}`);
-  return { ...env, VIRTUAL_ENV: home, PATH: `${join(home, "bin")}:${env.PATH}` };
+/**
+ * Setup may install Python packages, wherever in the repository they are listed, so it always
+ * gets an environment of its own to put them in. The user's `python3` makes it, for its version.
+ */
+async function ownPython(dir, env, setup) {
+  const home = join(dir, ".venv"); // where uv, poetry and pdm look for one as well
+  appendFileSync(join(dir, ".git/info/exclude"), "/.venv/\n");
+  const made = await runArgv(["python3", "-m", "venv", home], { cwd: dir, timeoutMs: 600_000 });
+  if (made.code === 0) return { ...env, VIRTUAL_ENV: home, PATH: `${join(home, "bin")}:${env.PATH}` };
+  const python = /py|pip|uv|conda|poetry/i.test(setup.join(" ")) || /\.py$|(?:^|\/)(?:pyproject\.toml|setup\.cfg|Pipfile)$|requirements/m.test(git(dir, ["ls-files"]));
+  if (python) throw bad("base_not_measured", `cannot make a Python environment for the copy: ${errorLine(made)}`);
+  return env;
 }
 
-/** An editable install makes Python in any folder import the user's checkout. */
-function refuseEditablePython(root, dir, commands, env) {
+/** An editable install makes Python in any folder import the user's checkout. Any check may start Python. */
+function refuseEditablePython(roots, dir, commands, env) {
   // These tools make an environment per project folder, whatever is active.
   if (commands.length && commands.every((c) => /^(?:uvx?|tox|nox|hatch|pdm)$/.test(c[0]))) return;
   const script = `import glob,site,sys
-for d in set(site.getsitepackages()+[site.getusersitepackages()]+[p for p in sys.path if p.endswith("-packages")]):
+from urllib.parse import unquote
+user=[site.getusersitepackages()] if site.ENABLE_USER_SITE else []
+for d in set(site.getsitepackages()+user+[p for p in sys.path if p.endswith("-packages")]):
     for f in glob.glob(d+"/*.pth")+glob.glob(d+"/*.egg-link")+glob.glob(d+"/__editable__*")+glob.glob(d+"/*.dist-info/direct_url.json"):
-        try:
-            if sys.argv[1] in open(f, errors="ignore").read(): print(f)
+        try: print(f+"\\t"+" ".join(unquote(open(f, errors="ignore").read()).split("\\n")))
         except OSError: pass`;
-  const looked = spawnSync("python3", ["-c", script, root], { cwd: dir, env, encoding: "utf8" });
-  const found = looked.stdout?.trim();
-  if (found) throw bad("base_not_measured", `Python has this project installed in editable form (${found.split("\n")[0]}), so both sides would import your checkout. Set "setup" to the command that installs its packages, or run the checks with a tool that makes its own environment, such as "uv run"`);
+  const names = naming(roots);
+  for (const python of ["python3", "python"]) {
+    const looked = spawnSync(python, ["-c", script], { cwd: dir, env, encoding: "utf8", maxBuffer: 2 ** 28 });
+    const found = (looked.stdout || "").split("\n").map((l) => l.split("\t")).find(([, text = ""]) => names(text));
+    if (found) throw bad("base_not_measured", `Python has this project installed in editable form (${found[0]}), so both sides would import your checkout. Set "setup" to the command that installs its packages, or run the checks with a tool that makes its own environment, such as "uv run"`);
+  }
 }
 
 /** What a sparse or partial clone needs, so that the copy holds the same files as the user's. */
@@ -432,13 +452,14 @@ export async function withCopy(top, commit, { setup, commands = [] }, body) {
     git(dir, ["update-ref", "--no-deref", "HEAD", commit]);
     git(dir, ["reset", "-q", "--hard"]);
     clonePackages(root, dir, setup);
-    let env = copyEnv(root, dir, setup);
-    if (setup && isPython(dir)) env = await ownPython(dir, env);
+    const roots = [...new Set([root, top])];
+    let env = copyEnv(roots, dir, setup);
+    if (setup) env = await ownPython(dir, env, setup);
     if (setup) {
       const ran = await runArgv(setup, { cwd: dir, env, timeoutMs: 600_000 });
       if (ran.code !== 0) throw bad("base_not_measured", `setup failed in a clean copy: ${errorLine(ran)}`);
     }
-    if (isPython(dir)) refuseEditablePython(root, dir, commands, env);
+    refuseEditablePython(roots, dir, commands, env);
     return await body(dir, env);
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
@@ -459,6 +480,7 @@ const copyOptions = (config) => ({ setup: config.setup, commands: config.checks.
 async function proveFixes({ cwd, base, config, commits, out }) {
   const branch = tryGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]) || "";
   const tests = config.checks.filter((c) => c.kind === "test");
+  const others = config.checks.filter((c) => c.kind !== "test");
   const changed = (from, to) => git(cwd, ["diff", "--no-ext-diff", "--no-renames", "--name-only", "--diff-filter=d", "-z", from, to]).split("\0").filter(Boolean);
   let fixes = commits.filter((c) => FIX.test(c.subject)).map((c) => ({ name: c.subject, before: `${c.id}^`, after: c.id }));
   if (!fixes.length && /(?:^|\/)(?:bug|hot)?fix[/-]/.test(branch)) fixes = [{ name: branch, before: base.commit, after: "HEAD" }];
@@ -473,25 +495,31 @@ async function proveFixes({ cwd, base, config, commits, out }) {
     }
     const at = (ref) => git(cwd, ["rev-parse", ref]).trim();
     const code = fix.files.filter((p) => isSource(p) && !isTestFile(p));
-    const runAll = (commit, overlay, without = []) => withCopy(cwd, commit, copyOptions(config), async (dir, env) => {
+    const runAll = (commit, overlay, checks = tests, without = []) => withCopy(cwd, commit, copyOptions(config), async (dir, env) => {
       if (overlay) git(dir, ["checkout", "-q", overlay, "--", ...files]);
       for (const path of without) rmSync(join(dir, path), { force: true });
       const results = [];
-      for (const c of tests) results.push(await runCheck(c, config, dir, env));
+      for (const c of checks) results.push(await runCheck(c, config, dir, env));
       return results;
     });
     const ran = (results) => results.reduce((n, r) => n + (r.total || 0) - r.skipped, 0);
+    // Red on the old code and green on the new, with the same tests in both.
+    const proof = async (old, checks) => {
+      if (!old.some((r) => r.status === "FAIL")) return false;
+      const fixed = await runAll(at(fix.after), null, checks);
+      return old.some((r, i) => r.status === "FAIL" && fixed[i].status === "PASS");
+    };
     try {
       const old = await runAll(at(fix.before), at(fix.after));
-      if (old.some((r) => r.status === "FAIL")) {
-        const fixed = await runAll(at(fix.after));
-        if (old.some((r, i) => r.status === "FAIL" && fixed[i].status === "PASS")) continue;
-        unclear(`the tests of "${fix.name}" fail in a clean copy even with the fix, so they prove nothing about it there`);
-      } else if (old.every((r) => r.status === "PASS") && ran(old) > ran(await runAll(at(fix.before)))) {
+      if (await proof(old, tests)) continue;
+      // A test that is wrong only in its types passes when run. Then a type checker or a build shows the fault.
+      if (others.length && (await proof(await runAll(at(fix.before), at(fix.after), others), others))) continue;
+      if (old.some((r) => r.status === "FAIL")) unclear(`the tests of "${fix.name}" fail in a clean copy even with the fix, so they prove nothing about it there`);
+      else if (old.every((r) => r.status === "PASS") && ran(old) > ran(await runAll(at(fix.before)))) {
         // Before blaming the test, ask whether it loads this copy's code at all.
-        const gone = await runAll(at(fix.before), at(fix.after), code);
+        const gone = await runAll(at(fix.before), at(fix.after), tests, code);
         if (gone.every((r) => r.status === "PASS")) unclear(`the tests of "${fix.name}" pass even with the fixed files taken away, so they do not load them, or load them from somewhere else`);
-        else out.findings.push({ check: "fix-proof", rule: "vacuous-fix", path: files[0], message: `the tests added by "${fix.name}" also pass on the code before it`, fix: "Write the test so that it fails without the fix." });
+        else out.findings.push({ check: "fix-proof", rule: "vacuous-fix", path: files[0], message: `the tests added by "${fix.name}" also pass on the code before it, and so does every other check`, fix: "Write the test so that it, or a type check of it, fails without the fix." });
       } else unclear(`nothing shows that the changed tests of "${fix.name}" ran on the old code`);
     } catch (err) {
       if (err.code !== "base_not_measured") throw err;
@@ -500,21 +528,34 @@ async function proveFixes({ cwd, base, config, commits, out }) {
   }
 }
 
+// A line that starts a test or a group of them, in the common languages. A comment does not.
+const TEST_LINE = /^[ \t]*(?:x?(?:it|test|describe|context|suite)\b[.\w]*[(`]|(?:async\s+)?def\s+test|class\s+\w*Test|func\s+(?:\([^)]*\)\s*)?[Tt]est|t\.Run\(|#\[(?:\w+::)?(?:test|rstest)\b|@(?:Test|ParameterizedTest)\b|\[(?:Fact|Theory|Test)\b)/gm;
+
+/** Do the changed files still hold as many tests as on the base? */
+function keepsTests(cwd, base, paths) {
+  const count = (text) => (text || "").match(TEST_LINE)?.length || 0;
+  const total = (read) => paths.reduce((n, p) => n + count(read(p)), 0);
+  return total((p) => (existsSync(join(cwd, p)) ? readFileSync(join(cwd, p), "utf8") : "")) >= total((p) => tryGit(cwd, ["show", `${base.commit}:${p}`]));
+}
+
 /** Run on the base what the head's result has to be held against: test counts, and what is red or slow. */
-async function compareWithBase({ cwd, base, config, head, commits, out }) {
+async function compareWithBase({ cwd, base, config, head, commits, change, out }) {
   const need = head.filter((r) => r.status === "FAIL" || r.status === "TIMEOUT" || (r.kind === "test" && r.total !== null));
   if (!need.length) return;
   await withCopy(cwd, base.commit, copyOptions(config), async (dir, env) => {
     for (const r of need) {
       const b = await runCheck(config.checks.find((c) => c.id === r.id), config, dir, env);
+      // A copy that lacks something fails for that reason, which says nothing about the base.
+      if (b.status === "FAIL" && (b.lacks || (r.kind === "test" && !b.total))) Object.assign(b, { status: "ERROR", reason: `the copy lacks something; "setup" can make it: ${b.tail.split("\n").find((l) => LACKS.test(l))?.trim() || "no test ran there"}` });
       r.base = { status: b.status, total: b.total, skipped: b.skipped };
       if (r.status === "TIMEOUT" && b.status === "PASS") Object.assign(r, { status: "FAIL", reason: "timeout_fail", tail: `${r.id} finished on the base and now runs out of time` });
+      if (b.status === "ERROR" && r.status === "FAIL") out.warnings.push({ code: "base-not-measured", message: `nothing shows whether ${r.id} was red before this change: ${b.reason}` });
       if (r.kind !== "test" || !r.total) continue;
-      if (b.status !== "PASS") out.warnings.push({ code: "base-not-measured", message: `${r.id} does not pass in a clean copy of the base (${b.reason}), so check yourself that no test was dropped` });
+      if (b.status !== "PASS" && r.status !== "FAIL") out.warnings.push({ code: "base-not-measured", message: `${r.id} does not pass in a clean copy of the base (${b.reason}), so check yourself that no test was dropped` });
       const drop = b.total - b.skipped - (r.total - r.skipped);
-      // On a red base, a test set aside with a written reason is the way on, not a loss.
-      const aside = b.status === "FAIL" ? Math.min(r.skipped - b.skipped, out.warnings.filter((w) => w.rule === "test-off").length) : 0;
-      if (drop > 0 && drop <= aside) out.warnings.push({ code: "tests-set-aside", message: `${drop} test(s) of ${r.id} skipped with a reason, on a base that was red` });
+      // On a red base, a test or a group set aside with a written reason is the way on, not a loss.
+      const aside = b.status === "FAIL" && out.warnings.some((w) => w.rule === "test-off") && keepsTests(cwd, base, change.files.map((f) => f.path).filter(isSource));
+      if (drop > 0 && aside) out.warnings.push({ code: "tests-set-aside", message: `${drop} test(s) of ${r.id} set aside with a written reason, on a base that was red; a person must agree` });
       else if (drop > 0) {
         const note = commits.map((c) => /^Tests-Removed:\s*(\S.{4,})$/im.exec(c.body)?.[1]).find(Boolean);
         const message = `${r.id} ran ${r.total - r.skipped} tests, the base ran ${b.total - b.skipped}`;
@@ -588,7 +629,7 @@ export async function runGate({ cwd: from, base: named, advise = false }) {
     if (change.files.length) {
       const out = { findings: report.findings, warnings: report.warnings };
       try {
-        await compareWithBase({ cwd, base, config, head, commits, out });
+        await compareWithBase({ cwd, base, config, head, commits, change, out });
       } catch (err) {
         if (err.code !== "base_not_measured") throw err;
         report.warnings.push({ code: "base-not-measured", message: `${err.message}. Until then, test counts are not compared with the base` });
@@ -599,7 +640,7 @@ export async function runGate({ cwd: from, base: named, advise = false }) {
     const red = head.filter((r) => r.status === "FAIL");
     const redBefore = red.filter((r) => r.base?.status === "FAIL");
     for (const r of red) report.findings.push({ check: r.id, rule: r.reason, path: "", message: `${r.id} is red\n${r.tail.replace(/^/gm, "          | ")}`, fix: `Run: ${r.argv.join(" ")}` });
-    report.checks = head.map(({ tail, ...rest }) => rest);
+    report.checks = head.map(({ tail, lacks, ...rest }) => rest);
 
     const stuck = head.find((r) => r.status === "ERROR" || r.status === "TIMEOUT");
     const other = report.findings.length > red.length;

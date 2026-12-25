@@ -295,6 +295,71 @@ describe("the ledger survives ordinary git work", () => {
     assert.equal(record(dir, { verdict: "APPROVE", findings: [], by: "Rita <rita@example.test>" }).code, 0);
   });
 
+  it("does not take merging main, or the ledger, for writing the change", () => {
+    const dir = repo();
+    git(dir, ["switch", "-q", "main"]);
+    write(dir, "other.mjs", "export const o = 1;\n");
+    write(dir, "src.mjs", "export const a = 1;\n\n\n\n\n\n\nexport const z = 1;\n");
+    save(dir, "main moves on");
+    const merge = (name) => git(dir, ["-c", `user.name=${name}`, "-c", `user.email=${name}@example.test`, "merge", "-q", "--no-edit", "main"]);
+    git(dir, ["switch", "-q", "work"]);
+    write(dir, "src.mjs", "export const a = 2;\n");
+    assert.throws(() => merge("Rita"), "both sides changed src.mjs");
+    write(dir, "src.mjs", "export const a = 3;\n");
+    as(dir, "Rita", "merge, solving a conflict");
+    firstRound(dir);
+    const refused = record(dir, { verdict: "APPROVE", findings: [], by: "Rita" }).text;
+    assert.match(refused, new RegExp(`Rita.*${git(dir, ["rev-parse", "HEAD"]).slice(0, 7)}`), "solving a conflict is writing, and the message says where");
+    git(dir, ["switch", "-q", "main"]);
+    write(dir, "later.mjs", "export const l = 1;\n");
+    save(dir, "main moves on again");
+    git(dir, ["switch", "-q", "work"]);
+    merge("Sam");
+    firstRound(dir);
+    const ok = record(dir, { verdict: "APPROVE", findings: [], by: "Sam" });
+    assert.equal(ok.code, 0, ok.text);
+  });
+
+  it("calls code read only once a verdict was given on it", () => {
+    const dir = repo();
+    const ledger = join(dir, ".entropy/review.jsonl");
+    firstRound(dir);
+    const mine = readFileSync(ledger, "utf8");
+    unlinkSync(ledger);
+    firstRound(dir);
+    writeFileSync(ledger, mine + readFileSync(ledger, "utf8")); // two clones, each with an open round
+    edit(dir, 5);
+    green(dir);
+    const main = git(dir, ["rev-parse", "main"]).slice(0, 7);
+    assert.match(start(dir).text, new RegExp(`Read ${main}\\.\\.`));
+    assert.equal(record(dir, { verdict: "APPROVE", findings: [] }).code, 0, "one verdict is enough");
+    // The same tree opened twice needs one verdict as well.
+    const twice = repo();
+    firstRound(twice);
+    const one = readFileSync(join(twice, ".entropy/review.jsonl"), "utf8");
+    writeFileSync(join(twice, ".entropy/review.jsonl"), one + one.replace(/"round":"[0-9a-f]{4}"/, '"round":"beef"'));
+    assert.equal(record(twice, { verdict: "APPROVE", findings: [] }).code, 0);
+  });
+
+  it("names only commits that the reader has", () => {
+    const dir = repo();
+    firstRound(dir);
+    const id = idIn(record(dir, { verdict: "CHANGES", findings: [blocker()] }).text);
+    const fix = edit(dir, 7);
+    record(dir, { answers: [{ id, status: "fixed", evidence: fix }] });
+    save(dir, "ledger");
+    git(dir, ["reset", "-q", "--soft", "main"]);
+    save(dir, "one commit");
+    const clone = join(tmpDir("clone-"), "c");
+    git(dir, ["clone", "-q", "--no-local", "--single-branch", "-b", "work", dir, clone]);
+    git(clone, ["fetch", "-q", "origin", "main:main"]);
+    green(clone);
+    const text = start(clone).text;
+    const range = /git diff (\S+)/.exec(text)[1];
+    assert.ok(git(clone, ["diff", "--stat", range]).includes("src.mjs"), text);
+    assert.match(text, /fixed \([0-9a-f]+, a commit that is not here/);
+  });
+
   it("keeps an open blocker when the branch is squashed", () => {
     const dir = repo();
     firstRound(dir);
@@ -376,6 +441,23 @@ describe("an approval says who looked and at what", () => {
     assert.match(approve({ by: "Entropy Test" }), /by/);
     assert.match(approve({ checked: "ok" }), /checked/);
     assert.match(approve({}), /PASS \(approved\)/);
+  });
+
+  it("says what it recorded, by which reader, and what is uncommitted", () => {
+    const dir = repo();
+    firstRound(dir);
+    const id = idIn(record(dir, { verdict: "CHANGES", findings: [blocker()] }).text);
+    const fix = edit(dir, 7);
+    assert.match(record(dir, { answers: [{ id, status: "fixed", evidence: fix }] }).text, /recorded 1 answer/i);
+    green(dir);
+    write(dir, "__pycache__/a.pyc", "x");
+    assert.match(start(dir).text, /ignore it.*__pycache__/s);
+    unlinkSync(join(dir, "__pycache__/a.pyc"));
+    assert.equal(start(dir).code, 0);
+    assert.match(record(dir, { verdict: "APPROVE", findings: [], model: "family-b", depth: "deep" }).text, /depth must be one of/);
+    const ok = record(dir, { verdict: "APPROVE", findings: [], model: "family-b", depth: "high" });
+    assert.equal(ok.code, 0, ok.text);
+    assert.match(ok.text, /fresh reader \(family-b, high\)/);
   });
 
   it("prints PASS and exits 0 only when the tree is approved", () => {

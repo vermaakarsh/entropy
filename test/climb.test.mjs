@@ -81,10 +81,18 @@ describe("climb measures both versions itself", () => {
     save(dir, "delete");
     assert.equal(climb(dir, { goal: "simpler" }).verdict, "KEEP");
     assert.equal(climb(repo(12, { base }), { goal: "simpler" }).verdict, "REVERT");
-    const same = repo(10, { base });
-    git(same, ["rm", "-q", "extra.mjs"]);
-    save(same, "delete");
-    assert.equal(climb(same, { goal: "simpler" }).verdict, "KEEP", "identical scores are the best outcome of a removal");
+    const same = (metric) => {
+      const d = repo(10, { base: { ...base, ...metric } });
+      git(d, ["rm", "-q", "extra.mjs"]);
+      save(d, "delete");
+      return climb(d, { goal: "simpler" });
+    };
+    const unshown = same({});
+    assert.deepEqual([unshown.verdict, unshown.code], ["INCONCLUSIVE", 3], "nothing shows that the exam used the removed part");
+    assert.match(unshown.reasons.join(), /activations/);
+    const shown = same({ "eval.mjs": 'import { existsSync } from "node:fs";\nconsole.log(JSON.stringify({ value: 7, activations: existsSync("extra.mjs") ? 3 : 0 }));\n' });
+    assert.equal(shown.verdict, "KEEP", "identical scores are the best outcome of a removal");
+    assert.doesNotMatch(shown.warnings.join(), /noisy/, "six equal results are not noisy");
   });
 });
 
@@ -110,6 +118,28 @@ describe("simpler means less code to look after", () => {
     const never = climb(remove({ "unused.sh": "echo a\n".repeat(40) }), { goal: "simpler" });
     assert.equal(never.verdict, "INVALID", "a part that never ran before says nothing about the exam");
     assert.equal(climb(remove({ "README.md": "docs\n".repeat(40), "docs/a.md": "docs\n".repeat(40), "hook.sh": "" }), { goal: "simpler" }).verdict, "INVALID", "docs are not code to look after");
+  });
+
+  it("counts settings and any language, and says what it counted", () => {
+    const change = (path, before, after) => climb(repo(9.9, { base: { [path]: before }, head: { [path]: after } }), { goal: "simpler" });
+    const lines = (n) => "x\n".repeat(n);
+    for (const path of ["tools/tools.json", "src/a.cpp", "Makefile"]) assert.equal(change(path, lines(30), lines(5)).verdict, "KEEP", path);
+    const grown = climb(repo(9.9, { base: { "a.mjs": lines(9) }, head: { "a.mjs": lines(6), "tools.json": lines(150) } }), { goal: "simpler" });
+    assert.equal(grown.verdict, "INVALID");
+    assert.match(grown.reasons.join(), /tools\.json \+150.*a\.mjs -3/);
+  });
+
+  it("lets a removal be made for a gain", () => {
+    const uses = (after) => `import { existsSync } from "node:fs";\nconst on = existsSync("check.sh");\nconsole.log(JSON.stringify({ value: on ? 50 : 10, activations: on ? 4 : ${after} }));\n`;
+    const removed = repo(10, { base: { "eval.mjs": uses(0), "check.sh": "echo a\n" } });
+    git(removed, ["rm", "-q", "check.sh"]);
+    save(removed, "remove");
+    const r = climb(removed);
+    assert.equal(r.verdict, "KEEP", r.text);
+    assert.match(r.warnings.join(), /no longer runs/);
+    const m = (value, activations) => [1, 2, 3].map(() => parseMeasure(JSON.stringify({ value, activations })));
+    assert.throws(() => compare({ before: m(50, 0), after: m(10, 0) }, { direction: "lower" }, 0.025, false), /never ran/);
+    assert.throws(() => compare({ before: m(50, undefined), after: m(10, 0) }, { direction: "lower" }, 0.025, false), /never ran/);
   });
 
   it("gives held-out results the same room for noise as the rest", () => {
@@ -149,6 +179,13 @@ describe("the judge is out of reach of the change", () => {
     assert.match(climb(dir).reasons.join(), /uncommitted/);
     const self = { "eval.mjs": 'import { readFileSync } from "node:fs";\nconsole.log(JSON.stringify({ value: Number(readFileSync("knob.json", "utf8")), answers_by: "model" }));\n' };
     assert.match(climb(repo(5, { base: self })).reasons.join(), /answers/);
+  });
+});
+
+describe("odd files do not break it", () => {
+  it("compares a package.json that is not valid JSON as text", () => {
+    assert.equal(climb(repo(5, { base: { "x/package.json": "{" }, head: { "x/package.json": "{{" } })).verdict, "INVALID");
+    assert.match(climb(repo(5, { base: { "x/package.json": "{" }, head: { "x/package.json": "{{" } })).reasons.join(), /setup/);
   });
 });
 

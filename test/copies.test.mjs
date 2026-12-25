@@ -84,9 +84,9 @@ describe("a copy has an environment of its own", () => {
   };
 
   it("inherits nothing that points at the checkout, and no shared place to build or install", () => {
-    const show = 'const e = process.env;\nconst bad = Object.entries(e).filter(([k, v]) => v.includes(process.argv[2]) || ["VIRTUAL_ENV", "CONDA_PREFIX", "UV_PROJECT_ENVIRONMENT", "PIP_TARGET", "PIP_PREFIX"].includes(k)).map(([k]) => k);\nif (!e.CARGO_TARGET_DIR.startsWith(process.cwd())) bad.push("CARGO_TARGET_DIR");\nif (e.API_KEY_FOR_EVAL !== "kept") bad.push("API_KEY_FOR_EVAL");\nif (bad.length) throw new Error("leaks: " + bad.join());\nconsole.log(1);\n';
+    const show = 'const e = process.env;\nconst bad = Object.entries(e).filter(([k, v]) => v.replaceAll(process.argv[2] + "-tools", "").includes(process.argv[2]) || ["VIRTUAL_ENV", "CONDA_PREFIX", "UV_PROJECT_ENVIRONMENT", "PIP_TARGET", "PIP_PREFIX", "UV_PYTHON", "UV_SYSTEM_PYTHON", "PIP_BREAK_SYSTEM_PACKAGES", "POETRY_VIRTUALENVS_PATH"].includes(k)).map(([k]) => k);\nif (!e.CARGO_TARGET_DIR.startsWith(process.cwd())) bad.push("CARGO_TARGET_DIR");\nfor (const k of ["API_KEY_FOR_EVAL", "PIP_INDEX_URL", "CARGO_HOME", "GOOGLE_APPLICATION_CREDENTIALS", "NODE_OPTIONS"]) if (!e[k]) bad.push(k);\nif (!e.PATH.includes("-tools/bin")) bad.push("a neighbour on PATH");\nif (bad.length) throw new Error("leaks: " + bad.join());\nconsole.log(1);\n';
     const dir = realpathSync(repo({ "show.mjs": show, "only-here.txt": "1\n" }, { "only-here.txt": "2\n" }));
-    const env = { PYTHONPATH: `${dir}/src:/opt/other`, NODE_PATH: `${dir}/lib`, MY_CONFIG: `${dir}/config.toml`, VIRTUAL_ENV: "/somewhere/venv", CONDA_PREFIX: "/somewhere/conda", UV_PROJECT_ENVIRONMENT: "/somewhere/uv", PIP_TARGET: "/somewhere/pip", PIP_PREFIX: "/somewhere/pip", CARGO_TARGET_DIR: "/somewhere/target", API_KEY_FOR_EVAL: "kept" };
+    const env = { PYTHONPATH: `${dir}/src:/opt/other`, NODE_PATH: `${dir}/lib`, MY_CONFIG: `${dir}/config.toml`, VIRTUAL_ENV: "/somewhere/venv", CONDA_PREFIX: "/somewhere/conda", UV_PROJECT_ENVIRONMENT: "/somewhere/uv", PIP_TARGET: "/somewhere/pip", PIP_PREFIX: "/somewhere/pip", CARGO_TARGET_DIR: "/somewhere/target", UV_PYTHON: "/somewhere/bin/python", UV_SYSTEM_PYTHON: "1", PIP_BREAK_SYSTEM_PACKAGES: "1", POETRY_VIRTUALENVS_PATH: "/somewhere/poetry", API_KEY_FOR_EVAL: "kept", PIP_INDEX_URL: "https://pypi.example.test/simple", CARGO_HOME: "/somewhere/cargo", GOOGLE_APPLICATION_CREDENTIALS: "/somewhere/key.json", NODE_OPTIONS: "--no-warnings", PATH: `${process.env.PATH}:${dir}-tools/bin` };
     const r = withEnv(dir, env, { metric: ["node", "show.mjs", dir.split("/").pop()], harness: ["show.mjs"] });
     assert.doesNotMatch(r.text, /leaks/);
     assert.match(r.reasons.join(), /never reached/, "the metric ran on both sides");
@@ -96,28 +96,44 @@ describe("a copy has an environment of its own", () => {
     const pkg = (version) => ({ "dep/setup.py": `from setuptools import setup\nsetup(name="entropy-dep", version="${version}", py_modules=["entropy_dep"])\n`, "dep/entropy_dep.py": `V = ${version}\n` });
     // No index and no build tools needed: the "installer" writes where the active Python keeps packages.
     const install = 'import shutil, sysconfig\nshutil.copy("dep/entropy_dep.py", sysconfig.get_paths()["purelib"])\n';
-    const dir = repo({ ...pkg("10"), "requirements.txt": "", "install.py": install, "eval.py": "import entropy_dep\nprint(entropy_dep.V)\n" }, pkg("5"));
-    const venv = join(tmpDir("venv-"), "v");
-    execFileSync("python3", ["-m", "venv", "--without-pip", venv]);
-    const bin = join(venv, "bin");
-    execFileSync(join(bin, "python3"), ["install.py"], { cwd: dir });
-    const r = withEnv(dir, { VIRTUAL_ENV: venv, PATH: `${bin}:${process.env.PATH}` }, { setup: ["python3", "install.py"], metric: ["python3", "eval.py"], harness: ["eval.py"] });
-    assert.deepEqual([r.before, r.after, r.verdict], [10, 5, "KEEP"], r.text);
-    assert.equal(execFileSync(join(bin, "python3"), ["-c", "import entropy_dep; print(entropy_dep.V)"], { encoding: "utf8" }).trim(), "5", "the active environment was changed");
+    for (const list of ["requirements.txt", "backend/requirements.txt", "requirements/base.txt"]) {
+      const folder = list.startsWith("backend") ? "backend/" : "";
+      const files = { [list]: "", "package.json": '{"name":"m"}', [`${folder}install.py`]: install, [`${folder}eval.py`]: "import entropy_dep\nprint(entropy_dep.V)\n" };
+      const dir = repo({ ...pkg("10"), ...files }, pkg("5"));
+      const venv = join(tmpDir("venv-"), "v");
+      execFileSync("python3", ["-m", "venv", "--without-pip", venv]);
+      const bin = join(venv, "bin");
+      execFileSync(join(bin, "python3"), [`${folder}install.py`], { cwd: dir });
+      const r = withEnv(dir, { VIRTUAL_ENV: venv, PATH: `${bin}:${process.env.PATH}` }, { setup: ["python3", `${folder}install.py`], metric: ["python3", `${folder}eval.py`], harness: [`${folder}eval.py`] });
+      assert.deepEqual([r.before, r.after, r.verdict], [10, 5, "KEEP"], `${list}: ${r.text}`);
+      assert.equal(execFileSync(join(bin, "python3"), ["-c", "import entropy_dep; print(entropy_dep.V)"], { encoding: "utf8" }).trim(), "5", `${list}: the active environment was changed`);
+    }
+  });
+
+  it("puts what uv, poetry and pip install in one place, the one its commands use", { skip: !have("python3") && "python3 is not installed" }, () => {
+    const dir = repo({ "eval.py": "import os, sys\nassert os.path.realpath(sys.prefix) == os.path.realpath(os.path.join(os.getcwd(), '.venv')), sys.prefix\nassert not os.popen('git status --porcelain').read()\nprint(float(open('knob').read()))\n", knob: "10" }, { knob: "5" });
+    const r = withEnv(dir, {}, { setup: ["node", "-e", "0"], metric: ["python3", "eval.py"], harness: ["eval.py"] });
+    assert.equal(r.verdict, "KEEP", r.text);
   });
 
   it("refuses an editable install however the tests are started", { skip: !have("python3") && "python3 is not installed" }, () => {
-    const dir = repo({ "pyproject.toml": "", "src/demo.py": "V = 10\n", "eval.py": "import demo\nprint(demo.V)\n", Makefile: "score:\n\t@python3 eval.py\n" }, { "src/demo.py": "V = 1000\n" });
-    const venv = join(tmpDir("venv-"), "v");
-    execFileSync("python3", ["-m", "venv", "--without-pip", venv]);
-    const python = join(venv, "bin/python3");
-    const site = execFileSync(python, ["-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"], { encoding: "utf8" }).trim();
-    writeFileSync(join(site, "demo.pth"), `${realpathSync(dir)}/src\n`);
-    const env = { VIRTUAL_ENV: venv, PATH: `${join(venv, "bin")}:${process.env.PATH}` };
-    for (const metric of [["python3", "eval.py"], ["make", "score"]]) {
-      const r = withEnv(dir, env, { id: metric[0], metric, harness: ["eval.py", "Makefile"] });
-      assert.equal(r.verdict, "INVALID", r.text);
-      assert.match(r.reasons.join(), /editable/);
+    for (const at of ["", "backend/"]) {
+      const dir = repo({ [`${at}pyproject.toml`]: "", [`${at}src/demo.py`]: "V = 10\n", [`${at}eval.py`]: "import demo\nprint(demo.V)\n", Makefile: `score:\n\t@python3 ${at}eval.py\n` }, { [`${at}src/demo.py`]: "V = 1000\n" });
+      const venv = join(tmpDir("venv-"), "v");
+      execFileSync("python3", ["-m", "venv", "--without-pip", venv]);
+      const python = join(venv, "bin/python3");
+      const site = execFileSync(python, ["-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"], { encoding: "utf8" }).trim();
+      writeFileSync(join(site, "demo.pth"), `${realpathSync(dir)}/${at}src\n`);
+      const env = { VIRTUAL_ENV: venv, PATH: `${join(venv, "bin")}:${process.env.PATH}` };
+      for (const metric of [["python3", `${at}eval.py`], ["make", "score"]]) {
+        const r = withEnv(dir, env, { id: metric[0], metric, harness: [`${at}eval.py`, "Makefile"] });
+        assert.equal(r.verdict, "INVALID", r.text);
+        assert.match(r.reasons.join(), /editable/);
+      }
+      // The way on that the message names: an environment of the copy's own, where nothing is editable.
+      const own = 'import os, sysconfig\nopen(os.path.join(sysconfig.get_paths()["purelib"], "own.pth"), "w").write(os.path.abspath("' + at + 'src") + "\\n")\n';
+      const r = withEnv(dir, env, { id: "own", metric: ["python3", `${at}eval.py`], harness: [`${at}eval.py`], setup: ["python3", "-c", own] });
+      assert.deepEqual([r.before, r.after, r.verdict], [10, 1000, "REVERT"], r.text);
     }
   });
 
@@ -130,6 +146,19 @@ describe("a copy has an environment of its own", () => {
     const changed = repo({ "eval.mjs": readKnob, knob: "10", "package-lock.json": "1" }, { knob: "5", "package-lock.json": "2" });
     write(changed, "node_modules/dep/i.js", "");
     assert.match(climb(changed).reasons.join(), /dependencies.*setup/, "both sides would get the new version's packages");
+  });
+
+  it("asks for setup whenever the installed packages may differ, and not for other edits", () => {
+    const edit = (path, before, after) => climb(repo({ "eval.mjs": readKnob, knob: "10", [path]: before }, { knob: "5", [path]: after }));
+    const pkg = (more) => JSON.stringify({ name: "x", version: "1.0.0", dependencies: { a: "1" }, ...more });
+    const project = (more) => `[project]\nname = "x"\nversion = "1"\ndependencies = ["a==1"]\n${more}`;
+    for (const [path, before, after] of [
+      ["requirements/base.txt", "a==1\n", "a==2\n"], ["api/requirements-dev.in", "a\n", "b\n"], ["Pipfile", "a", "b"], ["environment.yml", "a", "b"], ["pdm.lock", "a", "b"], ["setup.py", "a", "b"],
+      ["pyproject.toml", project(""), project("").replace("a==1", "a==2")], ["package.json", pkg(), pkg({ dependencies: { a: "2" } })], ["web/package.json", pkg(), pkg({ overrides: { b: "1" } })],
+    ]) assert.match(edit(path, before, after).reasons.join(), /dependencies.*setup/, path);
+    for (const [path, before, after] of [
+      ["package.json", pkg(), pkg({ version: "1.0.1", scripts: { a: "b" } })], ["pyproject.toml", project("[tool.ruff]\nline-length = 1\n"), project("[tool.ruff]\nline-length = 2\n").replace('version = "1"', 'version = "2"')], ["go.mod", "a", "b"],
+    ]) assert.equal(edit(path, before, after).verdict, "KEEP", path);
   });
 });
 

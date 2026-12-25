@@ -113,14 +113,14 @@ export function caseBound(gains, groups, alpha, rounds = 2000) {
   return { gain: mean(items), bound: Math.min(means[Math.floor(alpha * rounds)], runBound(items, alpha, 0.5 ** items.length)), independent: items.length };
 }
 
-export function judge({ mean: gain, bound, minEffect, goal = "better", simpler = false, independent = null, minCases = 0 }) {
+export function judge({ mean: gain, bound, minEffect, goal = "better", simpler = false, counted = "", independent = null, minCases = 0 }) {
   if (independent !== null && independent < minCases) {
     return { verdict: "INCONCLUSIVE", reason: `only ${independent} independent cases; ${minCases} are needed before a result means anything` };
   }
   if (goal === "simpler") {
     if (gain <= -minEffect) return { verdict: "REVERT", reason: "simpler, but worse by more than min_effect" };
     if (bound <= -minEffect) return { verdict: "INCONCLUSIVE", reason: "cannot rule out a loss as large as min_effect" };
-    return simpler ? { verdict: "KEEP", reason: "simpler and no worse" } : { verdict: "INVALID", reason: "goal is simpler, but the change does not remove more lines of code, scripts, prompts or settings than it adds" };
+    return simpler ? { verdict: "KEEP", reason: "simpler and no worse" } : { verdict: "INVALID", reason: `goal is simpler, but the change does not remove more lines than it adds (${counted || "nothing counted"}; tests, docs, lockfiles and data do not count)` };
   }
   if (gain <= -minEffect) return { verdict: "REVERT", reason: "worse by at least min_effect" };
   if (gain < minEffect) return { verdict: "INCONCLUSIVE", reason: "the gain is smaller than min_effect" };
@@ -171,24 +171,28 @@ export function compare(sides, spec, alpha, sameIsFine) {
   const constant = (list) => new Set(list.map(flat)).size === 1;
   const same = constant(all);
   // A removal stops something from running, so there the part must have run before instead.
-  const [must, where] = spec.goal === "simpler" ? [sides.before, "before the change"] : [sides.after, "after the change"];
-  if (must.some((m) => m.activations === 0)) throw invalid(`the changed part never ran ${where}, so this exam says nothing about it`);
+  const ran = (list) => list.every((m) => m.activations > 0);
+  const idle = (list) => list.some((m) => m.activations === 0);
+  const never = (where) => invalid(`the changed part never ran ${where}, so this exam says nothing about it`);
+  const stopped = idle(sides.after) && ran(sides.before);
+  if (spec.goal === "simpler" && idle(sides.before)) throw never("before the change");
+  if (spec.goal !== "simpler" && idle(sides.after) && !stopped) throw never("after the change");
   if (same && !sameIsFine) throw invalid("the change never reached the run: both sides gave identical results");
   const before = median(sides.before.map((m) => m.value));
   const after = median(sides.after.map((m) => m.value));
-  if (same) return { before, after, gain: 0, bound: 0, independent: all[0].cases ? perItem(all[0].cases, all[0].groups).length : null };
+  if (same) return { before, after, stopped, same, repeats: true, shown: ran(sides.before), gain: 0, bound: 0, independent: all[0].cases ? perItem(all[0].cases, all[0].groups).length : null };
   // Two values are the least a noisy metric can have. This is how often both sides would look steady.
   const repeats = constant(sides.before) && constant(sides.after);
   const luck = repeats ? 0.25 ** sides.after.length : 1;
   const score = (m) => (m.cases ? mean(perItem(m.cases, all[0].groups)) : m.value);
   const byRun = sides.after.map((m, i) => sign * (score(m) - score(sides.before[i])));
   const overRuns = runBound(byRun, alpha, luck);
-  if (!all[0].cases) return { before, after, gain: mean(byRun), bound: overRuns, repeats, independent: null };
+  if (!all[0].cases) return { before, after, stopped, gain: mean(byRun), bound: overRuns, repeats, independent: null };
   const at = (list, id) => mean(list.map((m) => m.cases[id]));
   const gains = Object.fromEntries(Object.keys(all[0].cases).map((id) => [id, sign * (at(sides.after, id) - at(sides.before, id))]));
   const overCases = caseBound(gains, all[0].groups, alpha);
   // Noise can sit between cases or move a whole run. The gain has to clear both.
-  return { before, after, repeats, ...overCases, bound: Math.min(overCases.bound, overRuns) };
+  return { before, after, stopped, repeats, ...overCases, bound: Math.min(overCases.bound, overRuns) };
 }
 
 // ------------------------------------------------------------------------- log
@@ -229,13 +233,40 @@ function readExam(top, base, head, spec) {
 
 const moreRuns = (alpha) => `use more runs or cases, and at least ${Math.ceil(Math.log(alpha) / Math.log(0.25))} runs at this attempt`;
 
-function removesMoreThanItAdds(top, base, head) {
-  let net = 0;
-  for (const line of git(top, ["diff", "--numstat", "--no-renames", base, head]).split("\n")) {
-    const [plus, minus, path] = line.split("\t");
-    if (path && isOurCode(path)) net += (parseInt(plus, 10) || 0) - (parseInt(minus, 10) || 0);
+/** Lines added less lines removed in the files a person looks after, with the largest changes named. */
+function countLines(top, base, head) {
+  const files = git(top, ["diff", "--numstat", "--no-renames", "-z", base, head]).split("\0").map((l) => l.split("\t")).filter(([, , path]) => path && isOurCode(path)).map(([plus, minus, path]) => ({ path, net: (parseInt(plus, 10) || 0) - (parseInt(minus, 10) || 0) }));
+  const largest = files.filter((f) => f.net).sort((a, b) => Math.abs(b.net) - Math.abs(a.net)).slice(0, 5);
+  return { simpler: files.reduce((n, f) => n + f.net, 0) < 0, counted: largest.map((f) => `${f.path} ${f.net > 0 ? "+" : ""}${f.net}`).join(", ") };
+}
+
+// Files that decide which Python or Node packages are installed. Cargo and Go fetch their own for each copy.
+const PACKAGES = /(?:^|\/)(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|bun\.lockb|pyproject\.toml|setup\.(?:py|cfg)|Pipfile|environment\.ya?ml|(?:requirements|constraints)[^/]*\.(?:txt|in)|requirements\/[^/]+|(?!Cargo\.)[^/]+\.lock)$/;
+
+const parsed = (text) => {
+  try {
+    return JSON.parse(text || "{}");
+  } catch {
+    return { dependencies: text };
   }
-  return net < 0;
+};
+
+/** The part of such a file that can change what gets installed. When unsure, all of it. */
+function installs(path, text) {
+  if (/package\.json$/.test(path)) return JSON.stringify(Object.entries(parsed(text)).filter(([key]) => /dependenc|overrides|resolutions|^(?:pnpm|workspaces|packageManager|engines)$/i.test(key)));
+  if (/pyproject\.toml$/.test(path)) return text.split(/^(?=\[)/m).filter((part) => !/^\[+tool\.(?:ruff|black|isort|mypy|pyright|pylint|pytest|coverage|bandit)\b/.test(part)).join("").replace(/^version\s*=.*$/m, "").trim();
+  return text;
+}
+
+function changedPackages(top, base, head) {
+  const read = (commit, path) => {
+    try {
+      return git(top, ["show", `${commit}:${path}`]);
+    } catch {
+      return "";
+    }
+  };
+  return git(top, ["diff", "--name-only", "--no-renames", "-z", base, head]).split("\0").filter((p) => PACKAGES.test(p)).find((p) => installs(p, read(base, p)) !== installs(p, read(head, p)));
 }
 
 export async function climb(spec, { cwd, specPath }) {
@@ -251,8 +282,8 @@ export async function climb(spec, { cwd, specPath }) {
     const head = git(top, ["rev-parse", "HEAD"]).trim();
     if (base === head) throw invalid("both sides are the same commit, so there is no change to judge");
     const exam = readExam(top, base, head, spec);
-    const locks = git(top, ["diff", "--name-only", "--no-renames", base, head]).split("\n").filter((p) => /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|uv\.lock|poetry\.lock|requirements[^/]*\.txt)$/.test(p));
-    if (locks.length && !spec.setup) throw invalid(`the change alters dependencies (${locks[0]}), so each side needs its own: set setup to the command that installs them`);
+    const packages = !spec.setup && changedPackages(top, base, head);
+    if (packages) throw invalid(`the change may alter dependencies (${packages}), so each side needs its own: set setup to the command that installs them`);
 
     const past = readLog(log);
     if (past.some((r) => r.id === spec.id)) throw invalid(`id ${spec.id} is already in the log; every attempt needs its own`);
@@ -287,7 +318,9 @@ export async function climb(spec, { cwd, specPath }) {
       // Last, so that whatever the guard writes cannot change what was measured.
       const guard = await runArgv(spec.guard, { cwd: after.dir, env: after.env, timeoutMs: spec.timeout_ms || 600_000 });
       if (guard.code !== 0) return Object.assign(result, { reasons: [`the guard failed: ${guard.timedOut ? "it ran out of time" : errorLine(guard)}`], verdict: "REVERT" });
-      const { verdict, reason } = judge({ mean: main.gain, bound: main.bound, minEffect: spec.min_effect, goal: spec.goal, simpler: removesMoreThanItAdds(top, base, head), independent: main.independent, minCases: spec.min_cases ?? 10 });
+      if (main.stopped && spec.goal !== "simpler") result.warnings.push("the changed part no longer runs after the change; right for a removal, a fault in anything else");
+      const { verdict, reason } = judge({ mean: main.gain, bound: main.bound, minEffect: spec.min_effect, goal: spec.goal, ...countLines(top, base, head), independent: main.independent, minCases: spec.min_cases ?? 10 });
+      if (verdict === "KEEP" && main.same && !main.shown) return Object.assign(result, { verdict: "INCONCLUSIVE", reasons: ['every result was the same, and nothing shows that the exam used the removed part; let the metric print how often it ran, as {"value": 7, "activations": 12}'] });
       if (verdict === "KEEP" && main.independent === null && spec.runs < 20 && !main.repeats) result.warnings.push(`provisional: ${spec.runs} noisy runs show it was not worse, not that it is proven`);
       return Object.assign(result, { verdict, reasons: [verdict === "INCONCLUSIVE" && main.bound === -Infinity ? `equal results can still be luck; ${moreRuns(alpha)}` : reason] });
     }));

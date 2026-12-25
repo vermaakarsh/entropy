@@ -3,7 +3,7 @@
 ```json
 {
   "verdict": "CHANGES",
-  "by": "second reader",
+  "by": "second reader", "model": "another family", "depth": "high",
   "checked": "Read cart.ts and its two callers, ran the empty and the 10,000-item cart",
   "findings": [{
     "class": "empty-input", "severity": "BLOCKER", "path": "src/cart.ts", "line": 40,
@@ -16,6 +16,8 @@
 
 - `verdict`: `APPROVE` or `CHANGES`. `APPROVE` is refused while a blocker is open.
 - `by` and `checked`: who reviewed, not the author, and what they read and ran. Names are taken on trust.
+  Anyone who wrote a commit, or solved a conflict in a merge, is an author. Merging the target in is not writing.
+- `model` and `depth`, when a model read it: its family, and `low`, `medium`, `high` or `highest`.
 - `class`: a short slug for the kind of mistake. Reuse the same slug; repeats are counted by it.
 - `origin`: `introduced` (default) or `pre-existing`. A fault already on the base never
   blocks, but it stays in the output.

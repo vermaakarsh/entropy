@@ -66,17 +66,20 @@ If you have other skill packs, `node scripts/doctor.mjs --dirs <skill folders>` 
 What `gate.mjs run` holds, with no setting to turn it off:
 
 - It finds the base and uses the **base's** rules. Rules the branch adds run too.
-- It scans committed, uncommitted and untracked lines, and secrets in any commit on the branch.
+- It scans committed, uncommitted and untracked lines, and secrets in any commit on the branch. A value
+  under a name such as `token` is reported unless it is clearly words, a reference or a version; add a
+  harmless one to `known_safe`. A password made only of plain words looks like a label, so it is missed.
 - A red check never passes, not even when the base is red too: no program can be sure which failure
-  is the old one. Skip each old failure with a `reason: <why>` on its line, and the suite is green,
-  the skips are listed, and a new failure shows.
+  is the old one. Skip each old failure, or its group, with a `reason: <why>` on that line. The suite
+  is then green, the skips are listed, and a new failure shows.
 - Fewer tests running than on the base fails, unless a commit says `Tests-Removed: <reason>`.
-- The tests of a commit named `fix:` must fail on the code before it. Where that cannot be shown either
-  way, or a fix has no test, it warns.
+- With the tests of a commit named `fix:`, some check must fail on the code before it. Where that cannot
+  be shown either way, or a fix has no test, it warns.
 - A silenced lint, type or test needs a comment with `reason: <why>`. A secret is never excused that way.
-- The base runs in a private copy with its own `node_modules`, Python environment and build folder, and
-  no setting that names your checkout. If yours leads back anyway, as an editable Python install does, it
-  says so and asks for `setup`. A command that writes to a fixed place, such as a database, still does.
+- The base runs in a private copy with its own `node_modules` and build folder, and no setting that names
+  your checkout. What `setup` installs with Python goes into an environment of the copy's own. If yours
+  leads back anyway, as an editable Python install does, it says so and asks for `setup`. A command that
+  writes to a fixed place, such as a database or a global install (`npm -g`, `go install`), still does.
 - If it could not look, the answer is an error, not a pass.
 
 Your own rules go in `gate.json` under `rules`, each with a `bad` and a `good` example. The gate
@@ -87,7 +90,8 @@ refuses a rule that fails its own proof. See [`prune`](skills/prune/SKILL.md).
 Nothing here calls one. To hear a second opinion, set `"advisor": ["your-command"]` in `gate.json`
 and run `gate.mjs run --advise`. It gets the report as JSON on stdin and its words are printed under
 the result. It cannot change the result. Findings written by a model go through
-`gate.mjs review --record`, which refuses a blocker without proof.
+`gate.mjs review --record`, which refuses a blocker without proof. [`vet`](skills/vet/SKILL.md) has a
+table of which kind of model should read what, and how deeply.
 
 ## Not covered
 

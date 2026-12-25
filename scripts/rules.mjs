@@ -18,7 +18,7 @@ const CODE = /\.(?:[cm]?[jt]sx?|vue|svelte|py|go|rs|java|kts?|rb|php|cs|swift|sc
 const JS = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
 const TS = /\.(?:[cm]?tsx?|vue|svelte)$/;
 const PY = /\.pyi?$/;
-const TEST = /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:test_[^/]+|conftest)\.py$|_test\.(?:py|go)$/;
+const TEST = /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:test_[^/]+|conftest)\.py$|_(?:test|spec)\.\w+$|(?:[a-z0-9]Tests?|Spec)\.(?:java|kts?|cs|swift|scala|php)$/;
 const CONFIG = /(?:^|\/)\.env[^/]*$|\.(?:ya?ml|ini|properties|toml|conf|cfg|env|sh|tfvars)$/;
 const ANY = /./;
 
@@ -60,13 +60,13 @@ export const RULES = [
     good: [["a.ts", "Authorization: Bearer ${token}"]],
   },
   {
-    id: "assigned-secret", kind: "secret", files: ANY, fix: SECRET_FIX, generated: true,
+    id: "assigned-secret", kind: "secret", files: ANY, fix: SECRET_FIX, words: true,
     re: new RegExp(`(?:^|[^A-Za-z0-9])${NAME}["'\`]?\\s*(?::=|=>|[:=])\\s*["'\`]([^"'\`\\s]{8,})["'\`]`, "i"),
     bad: [["a.json", j('"client_secret": "', SAMPLE, '"')]],
     good: [["a.ts", "function login(token: string) {}"], ["a.ts", j("const apiKey", ' = "changeme-please"')]],
   },
   {
-    id: "assigned-secret-config", kind: "secret", files: CONFIG, fix: SECRET_FIX, generated: true,
+    id: "assigned-secret-config", kind: "secret", files: CONFIG, fix: SECRET_FIX, words: true,
     re: new RegExp(`^\\s*(?:export\\s+|-\\s+)?(?!existing)${NAME}\\s*[:=]\\s*([^\\s"'\`#]{8,})\\s*(?:#.*)?$`),
     bad: [[".env", j("DB_PASSWORD=", SAMPLE)], ["a.yaml", j("  JWT_SECRET: ", SAMPLE)]],
     good: [["a.yaml", "password: ${DB_PASSWORD}"], [".env.example", "API_KEY=your-key-here"], ["a.yaml", "existingSecret: my-release-postgres"], ["a.yaml", "token: my-token-name"]],
@@ -102,7 +102,7 @@ export const RULES = [
   {
     id: "test-off", kind: "suppression", files: CODE,
     fix: "Run the test, delete it with a `Tests-Removed:` note, or add `reason: <why>`.",
-    re: /\b(?:it|test|describe|context|suite)\.(?:skip|todo|fixme)\b|(?<![.\w])x(?:it|describe|test)\(|@pytest\.mark\.(?:skip|skipif|xfail)\b|@unittest\.skip|\bt\.Skip\w*\(|#\[ignore\]|@(?:Disabled|Ignore)\b/,
+    re: /\b(?:it|test|describe|context|suite)\.(?:skip|todo|fixme)\b|(?<![.\w])x(?:it|describe|test)\(|@pytest\.mark\.(?:skip|skipif|xfail)\b|@unittest\.skip|\bt\.Skip\w*\(|#\[ignore\b|@(?:Disabled|Ignore)\b/,
     bad: [["a.test.ts", j("it.sk", 'ip("x")')], ["a.rs", j("#[ig", "nore]")]],
     good: [["a.ts", "list.skip(1)"], ["a.rs", '#[ignore = "needs a device"]']],
   },
@@ -131,20 +131,29 @@ const PAIRS = new Set(
   ).match(/../g),
 );
 
+// Abbreviations and small words, whose letter pairs say nothing.
+const SMALL = /^(?:api|app|aws|csrf|db|gcp|github|http|https|id|in|is|it|jwt|my|no|oauth|of|on|or|rsa|sql|ssh|ssl|smtp|tls|to|ui|xsrf)$/;
+// Says where a secret is kept, is the version of a package, or is a variable's name.
+const REFERENCE = /^(?:arn|op|vault|ssm|secretsmanager|gcp-?sm|sops|env|file):|^projects\/|^[~^v]?\d+(?:\.\d+)+(?:-[a-z]+[.\d]*)?$/i;
+const VARIABLE = /^_?(?:[A-Z]+(?:_[A-Z]+)+|[a-z]+(?:_[a-z]+)+)$/;
+
 /**
- * A name such as "token" is not enough: a translation, a route or a variable's name can follow
- * it. Words, in whatever letter case, are made of common letter pairs. Generated values are not.
+ * Is this clearly words: a label, a route, a variable's name? Those also follow a name such as
+ * "token". Everything else is reported. Words, in whatever letter case, are made of common letter
+ * pairs, with few digits and nothing but separators between. No generated value has an accent.
  */
-export function looksGenerated(value) {
-  const plain = value.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-  const pieces = plain.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2").toLowerCase().split(/[^a-z]+/);
-  const pairs = pieces.flatMap((w) => [...w].slice(1).map((c, i) => w[i] + c));
-  const share = pairs.length ? pairs.filter((p) => PAIRS.has(p)).length / pairs.length : 0;
-  const numbers = (plain.match(/\d+/g) || []).length;
-  const letters = (plain.match(/[a-z]/gi) || []).length;
-  if (numbers >= 2 && letters >= 2) return numbers >= 3 || share < 0.75;
-  if (numbers === 1) return pairs.length >= 4 && share < 0.5;
-  return pairs.length >= 8 && share < 0.5;
+export function isWords(value, password = false) {
+  if (/[^\x00-\x7f]/.test(value) || REFERENCE.test(value) || VARIABLE.test(value)) return true;
+  const fixed = value.replace(/[$%]?\{[^{}]*\}/g, "/");
+  if (fixed !== value && fixed.replace(/[^A-Za-z0-9]/g, "").length < 8) return true; // mostly a template
+  const text = fixed.replace(/^https?:\/\//i, "").replace(/[:.!?*()]+$/, "");
+  if (/[^A-Za-z0-9._\-/:#]/.test(text) || text.replace(/\D/g, "").length > (password ? 0 : 4)) return false;
+  const all = text.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2").toLowerCase().split(/[^a-z]+/);
+  const small = all.filter((w) => SMALL.test(w));
+  const words = all.filter((w) => w.length > 2 && !SMALL.test(w));
+  if ([...small, ...words].join("").length < 0.8 * all.join("").length) return false;
+  const pairs = words.flatMap((w) => [...w].slice(1).map((c, i) => PAIRS.has(w[i] + c)));
+  return pairs.filter(Boolean).length >= 0.55 * pairs.length;
 }
 
 /** What follows the first comment marker that is not inside a string. */
@@ -160,7 +169,7 @@ function commentOf(path, text) {
 
 // A reason counts in a comment, or as a Python marker's own argument. Never in a string or as a variable.
 const REASON = /\breason\s*[:=]\s*\S{3,}/i;
-const gaveReason = (rule, { path, text }) => (rule.reason || REASON).test(commentOf(path, text)) || (PY.test(path) && /\(.*\breason\s*=\s*["'][^"']{3,}/.test(text));
+const gaveReason = (rule, { path, text }) => (rule.reason || REASON).test(commentOf(path, text)) || (PY.test(path) && /\(.*\breason\s*=\s*["'][^"']{3,}/.test(text)) || /#\[ignore\s*=\s*"[^"]{3,}/.test(text);
 export const hash16 = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
 /** Apply rules to added lines. Secrets are reported by hash and never by value. */
@@ -178,7 +187,7 @@ export function scanLines(rows, { rules = RULES, knownSafe = [] } = {}) {
         for (const match of row.text.matchAll(new RegExp(rule.re.source, `g${rule.re.flags}`))) {
           const value = match[rule.value || 1];
           const id = hash16(value);
-          if (PLACEHOLDER.test(value) || safe.has(id) || (rule.generated && !looksGenerated(value))) continue;
+          if (PLACEHOLDER.test(value) || safe.has(id) || (rule.words && isWords(value, /passw(?:or)?d["'`]?\s*(?::=|=>|[:=])/i.test(match[0])))) continue;
           findings.push({ ...hit, safe_id: id, message: row.commit ? `${hit.message} (in history, commit ${row.commit.slice(0, 7)})` : hit.message });
         }
       } else if (rule.re.test(row.text)) {
@@ -223,7 +232,7 @@ export function git(cwd, args, env) {
 const DIFF = ["--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "-U0"];
 const PIN = ["-c", "core.quotepath=off", "-c", "log.showSignature=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false"];
 
-const LOCKFILE = /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|bun\.lockb?|go\.sum)$|\.lock$/;
+const LOCKFILE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|packages\.lock\.json|pnpm-lock\.yaml|bun\.lockb?|go\.sum)$|\.lock$/;
 
 /** Git still quotes a path that holds a quote, a tab or a line break. */
 function realPath(field) {
@@ -276,10 +285,10 @@ export function readChange(cwd, base) {
 
 export const isTestFile = (path) => TEST.test(path);
 export const isSource = (path) => CODE.test(path);
-/** What a person wrote and has to look after: code, scripts, prompts and settings. Not tests, docs or data. */
-export const isOurCode = (path) =>
-  (CODE.test(path) || /\.(?:sh|bash|zsh|ps1|sql|mdx?|txt|prompt|j2|jinja2?|tmpl|hbs|ya?ml|toml)$/.test(path)) &&
-  ![TEST, VENDORED, LOCKFILE, /\.generated\.|(?:^|\/)(?:generated|__generated__|fixtures|docs?)\//, /(?:^|\/)(?:README|CHANGELOG|LICENSE|CONTRIBUTING)[^/]*$/i].some((re) => re.test(path));
+// Not kept up by a person, or not part of what runs. Every other file counts.
+const ASIDE = [TEST, VENDORED, LOCKFILE, /^\.entropy\/|\.generated\.|(?:^|\/)(?:generated|__generated__|__snapshots__|fixtures|docs?)\//, /(?:^|\/)(?:README|CHANGELOG|LICENSE|CONTRIBUTING)[^/]*$|\.(?:csv|tsv|jsonl|snap|svg|ipynb)$/i];
+/** A file that a person has to look after: code in any language, scripts, prompts, settings. */
+export const isOurCode = (path) => !ASIDE.some((re) => re.test(path));
 
 /**
  * Was this file started directly? Real paths are compared, because a project reached
