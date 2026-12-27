@@ -68,7 +68,8 @@ What `gate.mjs run` holds, with no setting to turn it off:
 - It finds the base and uses the **base's** rules. Rules the branch adds run too.
 - It scans committed, uncommitted and untracked lines, and secrets in any commit on the branch. A value
   under a name such as `token` is reported unless it is clearly words, a reference or a version; add a
-  harmless one to `known_safe`. What looks like a label is missed: a secret made only of plain words, one
+  harmless one to `known_safe`. In a lockfile such a name may be a package, so only known key formats
+  count there. What looks like a label is missed: a secret made only of plain words, one
   in another script such as Chinese or Cyrillic, a token of words with a number set apart
   (`blue-orange-77`), and 1 in 10 random values of 8 small letters.
 - Fewer tests running than on the base fails, skipped ones included, unless a commit says

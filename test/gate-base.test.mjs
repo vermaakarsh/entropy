@@ -103,6 +103,20 @@ describe("a branch is judged by the target branch's rules", () => {
     assert.ok(r.report.warnings.some((w) => w.code === "gate-changed"));
   });
 
+  it("finds a key in a lockfile, and takes no package there for a secret", () => {
+    const dir = repo({ "a.test.mjs": testFile([["a", true]]) });
+    const packages = "'@octokit/auth-token': 3.0.4(@octokit/core@4.2.0)\n  jsonwebtoken-secret: 9.0.2-canary.4f1d9a7c\n  js-tokens: 4.0.0(react@18.2.0)\n";
+    write(dir, "pnpm-lock.yaml", packages);
+    commit(dir, "Add packages");
+    assert.deepEqual(gate(dir).report.findings, []);
+    write(dir, "pnpm-lock.yaml", `${packages}  resolved: https://example.test/${KEY}\n`);
+    const found = (r) => r.report.findings.map((f) => [f.rule, f.path]);
+    assert.deepEqual(found(gate(dir)), [["aws-access-key", "pnpm-lock.yaml"]]);
+    write(dir, "pnpm-lock.yaml", packages);
+    write(dir, "sub/yarn.lock", `resolved "https://example.test/${KEY}"\n`);
+    assert.deepEqual(found(gate(dir)), [["aws-access-key", "sub/yarn.lock"]], "also when git does not know it yet");
+  });
+
   it("scans committed, uncommitted, untracked and since-removed lines", () => {
     for (const how of ["committed", "uncommitted", "untracked", "removed"]) {
       const dir = repo({ "a.test.mjs": testFile([["a", true]]), "notes.txt": "x\n" });

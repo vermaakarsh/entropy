@@ -208,6 +208,8 @@ export function scanLines(rows, { rules = RULES, knownSafe = [] } = {}) {
     for (const rule of rules) {
       if (!rule.files.test(row.path)) continue;
       if (rule.kind !== "secret" && VENDORED.test(row.path)) continue;
+      // Tools write lockfiles. A package may be called auth-token there, so only a value that looks like a key counts.
+      if ((rule.kind !== "secret" || rule.words) && LOCKFILE.test(row.path)) continue;
       const hit = { check: "diff", rule: rule.id, path: row.path, line: row.line, message: `${rule.kind}: ${rule.id}`, fix: rule.fix };
       if (rule.kind === "secret") {
         // Every match on the line, so that a placeholder cannot stand in front of a real value.
@@ -277,7 +279,7 @@ function addedLines(diff, rows = [], commitMark = null) {
     else if (text.startsWith("+++ ")) path = text === "+++ /dev/null" ? null : realPath(text.slice(4)).slice(2);
     else if (text.startsWith("@@")) line = Number(/\+(\d+)/.exec(text)?.[1] || 0);
     else if (text.startsWith("+") && path) {
-      if (!LOCKFILE.test(path)) rows.push(commit ? { path, line, text: text.slice(1), commit } : { path, line, text: text.slice(1) });
+      rows.push(commit ? { path, line, text: text.slice(1), commit } : { path, line, text: text.slice(1) });
       line++;
     }
   }
@@ -300,7 +302,7 @@ export function readChange(cwd, base) {
   for (const path of untracked) {
     files.push({ status: "A", path });
     const abs = join(cwd, path);
-    if (LOCKFILE.test(path) || !existsSync(abs) || !statSync(abs).isFile()) continue;
+    if (!existsSync(abs) || !statSync(abs).isFile()) continue;
     const bytes = readFileSync(abs);
     if (bytes.includes(0)) continue;
     bytes.toString("utf8").split("\n").forEach((text, i) => [added, fresh].forEach((rows) => rows.push({ path, line: i + 1, text })));
