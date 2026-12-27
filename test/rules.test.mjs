@@ -163,15 +163,16 @@ describe("suppressions", () => {
     };
     const cases = {
       "test-off/0": [
-        ["a.test.mjs", 'it("handles the device", { S~: true }, () => {});'], ["a.test.mjs", "test('x', { timeout: 5, T~: true }, () => {"], ["a.test.mjs", "describe(name, {S~:true}, () => {"], ["a.test.mjs", "it('don\\'t', { S~: true }, () => {"],
+        ["a.test.mjs", 'it.S~("handles the device", () => {});'], ["a.test.mjs", "describe.T~(name, () => {"],
         ["test_a.py", "pytestmark = pytest.mark.S~"], ["test_a.py", "pytestmark = [pytest.mark.S~]"],
       ],
       "/1": [
-        ["a.test.mjs", 'describe("old", { S~: true }, () => { // reason: fails since May'], ["a.test.mjs", 'it("x", { S~: "needs a server" }, () => {'], ["a.test.mjs", 'it("x", { T~: "after the move" }, () => {'],
+        ["a.test.mjs", 'describe.S~("old", () => { // reason: fails since May'],
         ["test_a.py", 'pytestmark = pytest.mark.S~(reason="fails since May")'],
       ],
       "/0": [
-        ["a.test.mjs", 'it("x", { S~: false }, () => {}); // reason: restored in CI'], ["a.test.mjs", 'it("x", { T~: false }, () => {}); // reason: restored in CI'],
+        // What an option says is known only once the tests run, so the gate counts instead.
+        ["a.test.mjs", 'it("x", { S~: true }, () => {'], ["a.test.mjs", 'it("x", { S~: "CI" in process.env }, () => {'], ["a.test.mjs", 'it("x", { S~: false }, () => {});'],
         ["a.test.mjs", 'it("x", { S~: !have("git") && "git is not installed" }, () => {'], ["a.test.mjs", 'it("x", { S~: !process.env.DB }, () => {'], ["a.test.mjs", 'it("x", { S~: process.env.CI === "true" }, () => {'],
         ["a.test.mjs", 'it("x", { S~: trueOnWindows }, () => {'], ["a.test.mjs", 'it("pages", async () => list({ S~: true }));'],
         ["test_a.py", '    pytest.S~("needs docker")'], ["test_a.py", "    pytest.S~("], ["test_a.py", "pytestmark = pytest.mark.S~if("], ["test_a.py", "pytestmark = pytest.mark.S~("],

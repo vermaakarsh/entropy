@@ -109,9 +109,10 @@ export const RULES = [
   {
     id: "test-off", kind: "suppression", files: CODE,
     fix: "Run the test, or add `reason: <why>` here. If it ran before, a commit line `Tests-Removed: <why>` must say so too.",
-    // Only a test that is always off. One that is skipped by a condition is decided while the tests run.
-    re: /\b(?:it|test|describe|context|suite)\.(?:skip|todo|fixme)\b|(?<![.\w])x(?:it|describe|test)\(|@pytest\.mark\.(?:skip|skipif|xfail)\b|\bpytestmark\s*=\s*\[?\s*pytest\.mark\.skip\b(?!\($)|@unittest\.skip|\bt\.Skip\w*\(|#\[ignore\b|@(?:Disabled|Ignore)\b|\b(?:it|test|describe|context|suite)\(\s*(?:(["'`])(?:\\.|(?!\1).)*\1|[\w.$]+)\s*,\s*\{[^{}]*\b(?:skip|todo)\s*:\s*(?:true\b|["'`])/,
-    bad: [["a.test.ts", j("it.sk", 'ip("x")')], ["a.rs", j("#[ig", "nore]")], ["a.test.mjs", j('it("x", { sk', "ip: true }, () => {")]],
+    // Only marks that turn a test off by themselves. What an option such as `{ skip: … }` comes to is known
+    // once the tests run, so the gate compares how many were skipped.
+    re: /\b(?:it|test|describe|context|suite)\.(?:skip|todo|fixme)\b|(?<![.\w])x(?:it|describe|test)\(|@pytest\.mark\.(?:skip|skipif|xfail)\b|\bpytestmark\s*=\s*\[?\s*pytest\.mark\.skip\b(?!\($)|@unittest\.skip|\bt\.Skip\w*\(|#\[ignore\b|@(?:Disabled|Ignore)\b/,
+    bad: [["a.test.ts", j("it.sk", 'ip("x")')], ["a.rs", j("#[ig", "nore]")]],
     good: [["a.ts", "list.skip(1)"], ["a.rs", '#[ignore = "needs a device"]'], ["a.test.mjs", 'it("x", { skip: !hasDocker }, () => {']],
   },
   {
@@ -194,7 +195,7 @@ function commentOf(path, text) {
 
 // A reason counts in a comment, or as the text a marker itself prints. Never in another string or as a variable.
 const REASON = /\breason\s*[:=]\s*\S{3,}/i;
-const PRINTED = /#\[ignore\s*=\s*"[^"]{3,}|\{[^{}]*\b(?:skip|todo)\s*:\s*["'`][^"'`]{3,}/;
+const PRINTED = /#\[ignore\s*=\s*"[^"]{3,}/;
 const gaveReason = (rule, { path, text }) => (rule.reason || REASON).test(commentOf(path, text)) || (PY.test(path) && /\(.*\breason\s*=\s*["'][^"']{3,}/.test(text)) || (rule.id === "test-off" && PRINTED.test(text));
 export const hash16 = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 

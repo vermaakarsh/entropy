@@ -162,7 +162,7 @@ describe("a red check never passes", () => {
     assert.equal(r.code, 0, r.text);
     assert.equal(r.report.checks[0].skipped, 1);
     assert.ok(r.report.warnings.some((w) => w.code === "reasoned-exception"));
-    assert.match(r.report.warnings.find((w) => w.code === "tests-dropped").message, /ran 1 tests, the base ran 2; reason given: case 1/);
+    assert.match(r.report.warnings.find((w) => w.code === "tests-dropped").message, /ran 1 tests and skipped 1, the base ran 2 and skipped 0; reason given: case 1/);
   });
 
   it("does not take a skip in one suite for the reason why another suite lost a test", () => {
@@ -270,6 +270,38 @@ describe("fewer tests is not green", () => {
     const r = gate(dir);
     assert.equal(r.code, 0, r.text);
     assert.ok(r.report.warnings.some((w) => w.code === "tests-dropped"));
+  });
+
+  it("takes a reason of any length, but only one that stands on the line itself", () => {
+    const dir = repo({ "a.test.mjs": testFile(six) });
+    write(dir, "a.test.mjs", testFile(six.slice(0, 5)));
+    commit(dir, "Drop t5\n\nTests-Removed:\nSigned-off-by: Dev <dev@example.test>");
+    const empty = gate(dir);
+    assert.equal(empty.code, 1, empty.text);
+    assert.deepEqual(empty.report.findings.map((f) => f.rule), ["tests-dropped"]);
+    commit(dir, "Say why\n\nTests-Removed: slow\nSigned-off-by: Dev <dev@example.test>");
+    const r = gate(dir);
+    assert.equal(r.code, 0, r.text);
+    assert.match(r.report.warnings.find((w) => w.code === "tests-dropped").message, /reason given: slow$/);
+  });
+
+  it("warns when more is skipped than on the base, however the skip is written, and not when a condition lets the test run", () => {
+    const head = 'import { describe, it } from "node:test";\nit("a", () => {});\n';
+    const old = 'it("old", { skip: "needs a server" }, () => {});\n';
+    const dir = repo({ "a.test.mjs": head + old });
+    const skips = (more) => {
+      write(dir, "a.test.mjs", head + old + more);
+      const r = gate(dir);
+      assert.equal(r.code, 0, r.text);
+      return r.report.warnings.filter((w) => w.code === "tests-skipped").map((w) => w.message);
+    };
+    assert.deepEqual(skips('it("b", () => {});\n'), [], "the old skip is nothing new");
+    assert.deepEqual(skips('it("b", { skip: "NO_SUCH_SETTING" in process.env }, () => {});\n'), []);
+    const [one, ...rest] = skips('it("b", {\n  skip: true,\n}, () => {});\n');
+    assert.match(one, /^test ran 1 tests and skipped 2, the base ran 1 and skipped 1/);
+    assert.deepEqual(rest, []);
+    assert.equal(skips('it("b", (t) => t.skip());\n').length, 1);
+    assert.equal(skips('describe("b", {\n  skip: true,\n}, () => {\n  it("c", () => {});\n});\n').length, 1, "node leaves a skipped suite out of its totals");
   });
 });
 

@@ -266,6 +266,33 @@ describe("each side runs its own code", () => {
     assert.match(runNode([GATE, "run", "--cwd", dir]).stdout, /WARN \[base-not-measured\] the submodule lib lacks commit.*fetch/);
   });
 
+  it("follows a submodule that the branch moved, and says so when the branch removed it", () => {
+    const lib = repo({ "deep.test.mjs": passing });
+    const all = config({ checks: [{ id: "test", kind: "test", argv: ["node", "--test", "--test-reporter=tap"], parser: "node-test" }] });
+    const dir = repo({ "a.test.mjs": passing, "b.test.mjs": passing, ".entropy/gate.json": all });
+    git(dir, ["switch", "-q", "main"]);
+    // The same repository twice, and one of the two not checked out.
+    for (const path of ["lib", "other"]) git(dir, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, path]);
+    save(dir, "Use lib");
+    git(dir, ["submodule", "deinit", "-q", "-f", "other"]);
+    git(dir, ["switch", "-q", "-C", "try"]);
+    git(dir, ["mv", "other", "another"]);
+    save(dir, "Move what is not here");
+    const same = runNode([GATE, "run", "--cwd", dir]);
+    assert.match(same.stdout, /3 ran, 0 skipped, base ran 3/, "neither side has its files");
+    git(dir, ["mv", "lib", "kept"]);
+    git(dir, ["rm", "-q", "b.test.mjs"]);
+    save(dir, "Move lib and lose a test");
+    const moved = runNode([GATE, "run", "--cwd", dir]);
+    assert.match(moved.stdout, /tests-dropped.*ran 2 tests.*the base ran 3/, moved.stdout);
+    assert.equal(moved.code, 1);
+    git(dir, ["rm", "-q", "kept"]);
+    save(dir, "Remove lib");
+    const removed = runNode([GATE, "run", "--cwd", dir]).stdout;
+    assert.match(removed, /WARN \[submodule-removed\].*\blib\b/);
+    assert.match(removed, /tests-dropped.*ran 1 tests.*the base ran 2/, "the rest is still compared");
+  });
+
   it("follows a workspace link to the copy's own package", () => {
     const dir = repo({ ...workspace(10), "eval.mjs": 'import { cost } from "lib";\nconsole.log(cost);\n' }, workspace(1000));
     link(dir);

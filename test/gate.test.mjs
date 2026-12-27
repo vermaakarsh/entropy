@@ -59,6 +59,9 @@ describe("gate helpers", () => {
     };
     assert.deepEqual(read("node-test", "ℹ tests 3\nℹ skipped 1\nℹ todo 0\n"), [3, 1]);
     assert.deepEqual(read("node-test", "# tests 3\n# skipped 0\n# tests 1\n# skipped 1\n"), [4, 1], "every workspace counts");
+    // Node counts no suite that is skipped as a whole. Its two formats mark one differently.
+    assert.deepEqual(read("node-test", "ok 1 - a # SKIP why\nok 2 - suite # SKIP\nok 3 - says \\# SKIP\n# tests 2\n# skipped 1\n"), [3, 2]);
+    assert.deepEqual(read("node-test", "﹣ a (1ms) # why\n  ﹣ suite (1ms) # needs net\nok 1 - printed # SKIP\nℹ tests 2\nℹ skipped 1\n"), [3, 2]);
     assert.deepEqual(read("node-test", "Test Suites: 9 passed, 9 total\nTests:       1 failed, 2 skipped, 3 passed, 6 total\n"), [6, 2]);
     assert.deepEqual(read("node-test", "      Tests  1 failed | 4 passed | 1 skipped (6)\n"), [6, 1]);
     assert.deepEqual(read("node-test", "  5 passing (3ms)\n  2 pending\n  1 failing\n"), [8, 2]);
