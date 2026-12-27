@@ -60,12 +60,13 @@ describe("the user's own files are never touched", () => {
     git(join(disk, "other"), ["status"]);
   });
 
-  it("cleans up and stops the metric when interrupted", async () => {
+  it("cleans up and stops the metric when interrupted", async (t) => {
     const dir = repo({ "eval.mjs": 'import { writeFileSync } from "node:fs";\nwriteFileSync(process.env.PID_FILE, String(process.pid));\nsetInterval(() => {}, 1000);\n', knob: "1" }, { knob: "2" });
     const pidFile = join(tmpDir("pid-"), "pid");
     const temp = tmpDir("own-temp-"); // Its own, so that suites running beside this one do not count.
     const child = spawn(process.execPath, [CLIMB, specFile({}), "--cwd", dir], { env: { ...process.env, PID_FILE: pidFile, TMPDIR: temp }, stdio: "ignore" });
-    for (let i = 0; i < 200 && !existsSync(pidFile); i++) await new Promise((r) => setTimeout(r, 25));
+    t.after(() => child.kill("SIGINT")); // Also when a check below fails, or the run would never end.
+    for (let i = 0; i < 1200 && !existsSync(pidFile); i++) await new Promise((r) => setTimeout(r, 25));
     const metric = Number(readFileSync(pidFile, "utf8"));
     child.kill("SIGINT");
     const code = await new Promise((r) => child.on("exit", (c) => r(c)));

@@ -97,7 +97,7 @@ describe("climb measures both versions itself", () => {
     assert.match(unshown.reasons.join(), /activations/);
     const differs = same({}, 10.2);
     assert.deepEqual([differs.verdict, differs.code], ["INCONCLUSIVE", 3], "scores that differ do not show it either");
-    const noisy = same({ "eval.mjs": 'import { readFileSync } from "node:fs";\nconsole.log(Number(readFileSync("knob.json", "utf8")) + (process.pid % 7) / 1000);\n' });
+    const noisy = same({ "eval.mjs": 'import { readFileSync } from "node:fs";\nconsole.log(Number(readFileSync("knob.json", "utf8")) + Number(process.hrtime.bigint() % 9973n) / 1e7);\n' });
     assert.equal(noisy.verdict, "INCONCLUSIVE", noisy.text);
     assert.match(noisy.reasons.join(), /activations/);
     const shown = same({ "eval.mjs": 'import { existsSync } from "node:fs";\nconsole.log(JSON.stringify({ value: 7, activations: existsSync("extra.mjs") ? 3 : 0 }));\n' });
