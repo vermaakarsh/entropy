@@ -60,7 +60,7 @@ describe("secrets", () => {
       ["fi.json", '"password": "Käyttäjätunnus"'],
       ["pl.json", '"password": "Hasło_użytkownika"'],
       ["es.json", '"password": "Contraseña(s)"'],
-      ["theme.ts", j("const tok", 'en = "--color-gray-500"')],
+      ...["--color-gray-500", "--cyan-950", "var(--fuchsia-950)", "--radius-2xl", "text-sky-500", "bg-cyan-50"].map((name) => ["theme.ts", j("const tok", `en = "${name}"`)]),
       ["a.ts", j("const pass", 'word = "●●●●●●●●"')],
       ["en.json", '"password": "Password…"'],
       ["fr.json", '"password": "Mot-de-passe-oublié"'],
@@ -154,20 +154,30 @@ describe("suppressions", () => {
     for (const [path, text] of [["a.test.mjs", j('it("runs", { sk', "ip: false }, () => {")], ["query.ts", j("db.find({ sk", "ip: 10, take: 5 })")], ["a.test.ts", j('it("pages", async () => expect(await db.find({ sk', "ip: 10 })).toEqual([]));")]]) assert.deepEqual(hits(path, text), [], text);
   });
 
-  it("shows a reason given in a skip call, and does not ask one for it", () => {
-    const seen = (path, text) => {
+  it("asks a reason for a test that is always off, and nothing for one that is on or decided while running", () => {
+    // Spelled here, so that this file does not hold what the rule looks for.
+    const seen = (path, sample) => {
+      const text = sample.replaceAll("S~", "skip").replaceAll("T~", "todo");
       const { findings, warnings } = scanLines([{ path, line: 1, text }], { rules: RULES });
-      assert.deepEqual(findings, [], text);
-      return warnings.length;
+      return `${findings.map((f) => f.rule)}/${warnings.length}`;
     };
-    const given = [
-      ["test_a.py", 'pytestmark = pytest.mark.skip(reason="fails since May")'], ["test_a.py", '    pytest.skip("needs docker")'], ["test_a.py", "pytest.skip(allow_module_level=True)  # reason: fails since May"],
-      ["a.test.mjs", 'it("x", { skip: !have("git") && "git is not installed" }, () => {'], ["a.test.mjs", 'describe("old", { skip: true }, () => { // reason: fails since May'], ["a.test.mjs", 'it("x", { skip: "needs a server" }, () => {'],
-    ];
-    for (const [path, text] of given) assert.equal(seen(path, text), 1, text);
-    // Wrapped by a formatter, or decided while running. Nobody asked for a reason here before either.
-    const silent = [["test_a.py", "    pytest.skip("], ["test_a.py", "pytestmark = pytest.mark.skipif("], ["test_a.py", "    pytest.skip(str(error))"], ["a.test.mjs", 'it("x", { skip: !process.env.DB }, () => {'], ["a.test.mjs", 'it("x", { skip: process.env.CI === "true" }, () => {']];
-    for (const [path, text] of silent) assert.equal(seen(path, text), 0, text);
+    const cases = {
+      "test-off/0": [
+        ["a.test.mjs", 'it("handles the device", { S~: true }, () => {});'], ["a.test.mjs", "test('x', { timeout: 5, T~: true }, () => {"], ["a.test.mjs", "describe(name, {S~:true}, () => {"], ["a.test.mjs", "it('don\\'t', { S~: true }, () => {"],
+        ["test_a.py", "pytestmark = pytest.mark.S~"], ["test_a.py", "pytestmark = [pytest.mark.S~]"],
+      ],
+      "/1": [
+        ["a.test.mjs", 'describe("old", { S~: true }, () => { // reason: fails since May'], ["a.test.mjs", 'it("x", { S~: "needs a server" }, () => {'], ["a.test.mjs", 'it("x", { T~: "after the move" }, () => {'],
+        ["test_a.py", 'pytestmark = pytest.mark.S~(reason="fails since May")'],
+      ],
+      "/0": [
+        ["a.test.mjs", 'it("x", { S~: false }, () => {}); // reason: restored in CI'], ["a.test.mjs", 'it("x", { T~: false }, () => {}); // reason: restored in CI'],
+        ["a.test.mjs", 'it("x", { S~: !have("git") && "git is not installed" }, () => {'], ["a.test.mjs", 'it("x", { S~: !process.env.DB }, () => {'], ["a.test.mjs", 'it("x", { S~: process.env.CI === "true" }, () => {'],
+        ["a.test.mjs", 'it("x", { S~: trueOnWindows }, () => {'], ["a.test.mjs", 'it("pages", async () => list({ S~: true }));'],
+        ["test_a.py", '    pytest.S~("needs docker")'], ["test_a.py", "    pytest.S~("], ["test_a.py", "pytestmark = pytest.mark.S~if("], ["test_a.py", "pytestmark = pytest.mark.S~("],
+      ],
+    };
+    for (const [expected, rows] of Object.entries(cases)) for (const [path, text] of rows) assert.equal(seen(path, text), expected, text);
   });
 
   it("lets a written reason through as a visible warning", () => {
@@ -204,7 +214,7 @@ describe("which files count", () => {
     for (const p of ["README.md", "docs/a.json", "package-lock.json", "npm-shrinkwrap.json", "Cargo.lock", "cases.jsonl", "data.csv", "vendor/a.c", "a.generated.ts", "x/__snapshots__/a.snap", ".entropy/gate.mjs", "src/test/java/ATest.java", "api/user.pb.go", "api/user_pb2.py", "api/user_pb2_grpc.py", "lib/user.g.dart", "locale/de.po", "map.geojson", "app.js.map", ".terraform.lock.hcl", "data/old_labels.json"]) assert.ok(!isOurCode(p), p);
     for (const p of ["src/data/repository.ts", "settings/labels.json"]) assert.ok(isOurCode(p), p);
     for (const p of ["shop/tests.py", "MyApp.Tests/Helpers.cs", "AppUITests/Login.swift", "app/src/androidTest/java/A.java", "UnitTest1.cs", "foo_unittest.cc", "src/FooTest.cpp", "test_foo.cpp", "app.e2e-spec.ts", "login.cy.ts", "foo.test-d.ts", "FooSuite.scala", "tests/CartTestCase.php", "CartTestCase.php"]) assert.ok(isTestFile(p), p);
-    for (const p of ["src/FooTest.java", "spec/a_spec.rb", "a_test.cc", "FooTests.cs", "a.test.ts", "tests/a.rs"]) assert.ok(isTestFile(p), p);
-    for (const p of ["src/contest.java", "latest.cs", "src/Request.java", "src/latest/a.ts", "src/ABTests/pick.js", "HotelSuite.kt", "protests.py", "Greatest1.cs", "test.py"]) assert.ok(!isTestFile(p), p);
+    for (const p of ["integrationTests/cart.js", "integrationTests/java/CartIT.java", "src/integrationTest/java/Cart.java", "unit-tests/cart.js", "api/e2e_tests/cart.py", "src/FooTest.java", "spec/a_spec.rb", "a_test.cc", "FooTests.cs", "a.test.ts", "tests/a.rs"]) assert.ok(isTestFile(p), p);
+    for (const p of ["src/contest.java", "latest.cs", "src/Request.java", "src/latest/a.ts", "src/ABTests/pick.js", "src/abTests/pick.js", "src/labTests/result.ts", "HotelSuite.kt", "protests.py", "Greatest1.cs", "test.py"]) assert.ok(!isTestFile(p), p);
   });
 });

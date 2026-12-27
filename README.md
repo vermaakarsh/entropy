@@ -59,7 +59,7 @@ If you have other skill packs, `node scripts/doctor.mjs --dirs <skill folders>` 
 
 | Command | Answers | Exit codes |
 | --- | --- | --- |
-| `gate.mjs run` | Can this exact tree go to review? | 0 PASS, 1 FAIL, 2 could not decide, 3 the base is red as well |
+| `gate.mjs run` | Can this exact tree go to review? | 0 PASS, 1 FAIL, 2 could not decide, 3 a copy of the base is red as well |
 | `gate.mjs review` | Is this exact tree approved, and what is open? | the same |
 | `climb.mjs <spec.json>` | Is this version better? | 0 KEEP, 1 REVERT, 2 INVALID, 3 INCONCLUSIVE |
 
@@ -71,18 +71,24 @@ What `gate.mjs run` holds, with no setting to turn it off:
   harmless one to `known_safe`. What looks like a label is missed: a secret made only of plain words, one
   in another script such as Chinese or Cyrillic, a token of words with a number set apart
   (`blue-orange-77`), and 1 in 10 random values of 8 small letters.
+- Fewer tests running than on the base fails, skipped ones included, unless a commit says
+  `Tests-Removed: <reason>`. Then it warns, with the numbers of each suite.
 - A red check never passes, not even when the base is red too: no program can be sure which failure
-  is the old one. Skip each old failure, or its group, with a `reason: <why>` on that line. The suite
-  is then green, the skips are listed, and a new failure shows. A test lost in any other way still fails.
-- Fewer tests running than on the base fails, unless a commit says `Tests-Removed: <reason>`.
-- With the tests of a commit named `fix:`, a test must fail on the code before it, or a type checker or
-  build that was green without them. Where that cannot be shown either way, or a fix has no test, it warns.
-- A silenced lint, type or test needs a comment with `reason: <why>`. A secret is never excused that way.
-- The base runs in a private copy with its own `node_modules` and build folder, and no setting that names
-  your checkout. What `setup` installs with Python goes into an environment of the copy's own, or the
-  `.venv` it makes there. If yours leads back anyway, as an editable Python install does, it says so and
-  asks for `setup`. A command that writes to a fixed place, such as a database or a global install
-  (`npm -g`, `go install`), still does.
+  is the old one. Skip each old failure with a `reason: <why>` on its line, and add that commit line.
+  The suite is then green, and a new failure shows.
+- It runs the tests of a commit named `fix:` on the code before it. If none fails there, or a fix has
+  no test, it warns. It cannot tell a test that misses the fault from one that only a type check
+  would fail, so the reviewer asks.
+- A silenced lint or type, or a test that is always off, needs a comment with `reason: <why>` on its
+  line. A secret is never excused that way.
+- The base runs in a private copy with its own `node_modules`, submodules and build folder, and no
+  setting that names your checkout. What `setup` installs with Python goes into an environment of the
+  copy's own, or the `.venv` it makes there. If yours leads out of the copy anyway, as an editable
+  Python install or a package linked from another folder does, it says so and asks for `setup`. A
+  command that writes to a fixed place, such as a database or a global install (`npm -g`,
+  `go install`), still does.
+- The copy lacks what git ignores, such as generated files. If that makes it red, the output shows
+  its error, and `setup` can make what is missing.
 - If it could not look, the answer is an error, not a pass.
 
 Your own rules go in `gate.json` under `rules`, each with a `bad` and a `good` example. The gate

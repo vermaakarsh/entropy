@@ -146,114 +146,92 @@ describe("a red check never passes", () => {
     const r = gate(red);
     assert.equal(r.code, 3, r.text);
     assert.equal(r.report.reason, "base_red");
-    assert.match(r.report.message, /reason/);
+    assert.match(r.report.message, /reason: .*Tests-Removed: /);
   });
 
-  it("gives a repo with old failures a way on: skip each one, with a reason", () => {
+  it("gives a repo with old failures a way on: skip each one with a reason, and say so in the commit", () => {
     const dir = repo({ "a.test.mjs": testFile([["case 1", false], ["case 2", true]]) });
     const skipped = testFile([["case 1", false, true], ["case 2", true]]).replace("0, 1));", "0, 1)); // reason: fails since May, issue 12");
     write(dir, "a.test.mjs", skipped);
     commit(dir, "Set old failures aside");
+    const silent = gate(dir);
+    assert.equal(silent.code, 1, silent.text);
+    assert.match(silent.report.findings.find((f) => f.rule === "tests-dropped").fix, /Tests-Removed/);
+    commit(dir, "Say so\n\nTests-Removed: case 1 fails since May, issue 12");
     const r = gate(dir);
     assert.equal(r.code, 0, r.text);
     assert.equal(r.report.checks[0].skipped, 1);
     assert.ok(r.report.warnings.some((w) => w.code === "reasoned-exception"));
+    assert.match(r.report.warnings.find((w) => w.code === "tests-dropped").message, /ran 1 tests, the base ran 2; reason given: case 1/);
   });
 
-  it("does not let that way on hide a test that was simply dropped", () => {
-    const dir = repo({ "a.test.mjs": testFile([["case 1", false], ["case 2", true], ["case 3", true]]) });
-    write(dir, "a.test.mjs", testFile([["case 1", false, true], ["case 2", true]]).replace("0, 1));", "0, 1)); // reason: fails since May"));
-    commit(dir, "Set one aside, drop another");
-    const r = gate(dir);
-    assert.equal(r.code, 1, r.text);
-    assert.ok(r.report.findings.some((f) => f.rule === "tests-dropped"));
+  it("does not take a skip in one suite for the reason why another suite lost a test", () => {
+    const dir = repo({ "unit.test.mjs": testFile([["a", true], ["old", false]]), "integration.test.mjs": testFile([["b", true], ["old", false]]) }, { init: false });
+    const suite = (id) => ({ id, kind: "test", argv: ["node", "--test", "--test-reporter=tap", `${id}.test.mjs`], parser: "node-test" });
+    write(dir, ".entropy/gate.json", JSON.stringify({ version: 1, checks: [suite("unit"), suite("integration")] }));
+    commit(dir, "Two suites");
+    git(dir, ["branch", "-f", "main"]);
+    write(dir, "unit.test.mjs", testFile([["a", true], ["old", true, true]]).replace("1, 1));\n", "1, 1));\n").replace(/(it\.skip.*)/, "$1 // reason: fails since May"));
+    write(dir, "integration.test.mjs", testFile([["b", true]]));
+    commit(dir, "Skip one, delete another");
+    const dropped = (r) => [...r.report.findings.map((f) => ({ ...f, code: f.rule })), ...r.report.warnings].filter((x) => x.code === "tests-dropped").map((x) => x.message.split(" ")[0]);
+    const silent = gate(dir);
+    assert.equal(silent.code, 1, silent.text);
+    assert.deepEqual(dropped(silent), ["unit", "integration"]);
+    commit(dir, "Say so\n\nTests-Removed: both old failures wait for issue 12");
+    const said = gate(dir);
+    assert.equal(said.code, 0, said.text);
+    assert.deepEqual(dropped(said), ["unit", "integration"], "a person sees the numbers of each suite");
   });
 
-  it("lets one marker set a whole group aside, but no test disappear beside it", () => {
-    const group = (word, more = "") => `import { describe, it } from "node:test";\nimport assert from "node:assert/strict";\ndescribe${word}("old", () => {\n  it("a", () => assert.equal(0, 1));\n  it("b", () => {});\n});\nit("c", () => {});\n${more}`;
-    const set = (text) => {
-      const dir = repo({ "a.test.mjs": group("", 'it("d", () => {});\n') });
-      write(dir, "a.test.mjs", text);
-      commit(dir, "Set the group aside");
-      return gate(dir);
+  it("judges the same files alike, whether a move is staged or not", () => {
+    const dir = repo({ "package.json": JSON.stringify({ type: "module", scripts: { test: "node --test" } }), "a.test.mjs": testFile([["old", false], ["b", true], ["c", true]]) });
+    unlinkSync(join(dir, "a.test.mjs"));
+    write(dir, "test/a.test.mjs", testFile([["old", false, true], ["b", true], ["c", true]]).replace("0, 1));", "0, 1)); // reason: fails since May"));
+    const both = () => {
+      const loose = gate(dir);
+      git(dir, ["add", "-A"]);
+      const staged = gate(dir);
+      git(dir, ["reset", "-q"]);
+      assert.equal(loose.report.tree, staged.report.tree);
+      return [loose.code, staged.code];
     };
-    const skip = group([".sk", "ip"].join("")).replace('("old", () => {', '("old", () => { // reason: fails since May, issue 12');
-    const r = set(`${skip}it("d", () => {});\n`);
-    assert.equal(r.code, 0, r.text);
-    assert.match(r.report.warnings.find((w) => w.code === "tests-set-aside").message, /^2 /);
-    assert.equal(set(skip).code, 1, "d is gone");
-    assert.equal(set(`${skip}// it("d", () => {});\n`).code, 1, "d is commented out");
+    assert.deepEqual(both(), [1, 1]);
+    git(dir, ["commit", "-q", "--allow-empty", "-m", "Say so\n\nTests-Removed: old fails since May"]);
+    assert.deepEqual(both(), [0, 0]);
   });
 
-  it("excuses only what the marks explain, however the other tests went away", () => {
-    const skip = (text) => text.replace('it("old"', `it${[".sk", "ip"].join("")}("old"`).replace("0, 1));", "0, 1)); // reason: fails since May");
-    const start = 'import { it } from "node:test";\nimport assert from "node:assert/strict";\nit("old", () => assert.equal(0, 1));\n';
-    const rows = (list) => `${start}\nfor (const n of [\n${list.map((n) => `  ${n},\n`).join("")}]) it("row " + n, () => assert.ok(n));\n`;
-    const all = { scripts: { test: "node --test" }, type: "module" };
-    const table = (list) => {
-      const dir = repo({ "a.test.mjs": rows([1, 2, 3, 4]) });
-      write(dir, "a.test.mjs", skip(rows(list)));
-      commit(dir, "Set the old failure aside");
-      return gate(dir);
-    };
-    assert.equal(table([1, 2, 3, 4]).code, 0);
-    const lost = table([1]);
-    assert.equal(lost.code, 1, lost.text);
-    assert.match(lost.report.findings.find((f) => f.rule === "tests-dropped").message, /3 .*other way/, "three rows went with the skip");
-
-    // A mark that also shortens its test, or stands in a file that moved, explains that one test and no other.
-    const long = (first, more = 'it("b", () => {});\n') => `import { it } from "node:test";\nimport assert from "node:assert/strict";\n${first}\n${more}it("c", () => {});\nit("d", () => {});\n`;
-    const old = 'it("old", () => {\n  const n = 0;\n  assert.equal(n, 1);\n});';
-    const short = (word) => `it.${word}("old"); // reason: fails since May`;
-    const cut = (text, change = () => {}) => {
-      const dir = repo({ "package.json": JSON.stringify(all), "a.test.mjs": long(old) });
-      write(dir, "a.test.mjs", text);
-      change(dir);
-      commit(dir, "Set the old failure aside");
-      return gate(dir);
-    };
-    for (const word of ["todo", ["sk", "ip"].join("")]) {
-      const r = cut(long(short(word)));
-      assert.equal(r.code, 0, r.text);
-      assert.equal(cut(long(short(word), "")).code, 1, "b went with it");
-    }
-    const renamed = cut(long(old.replace("{", "{ // reason: fails since May").replace("it(", `it.${["sk", "ip"].join("")}(`)), (dir) => (write(dir, "test/keep.txt", ""), git(dir, ["mv", "a.test.mjs", "test/a.test.mjs"])));
-    assert.equal(renamed.code, 0, renamed.text);
-
-    const moved = repo({ "package.json": JSON.stringify(all), "a.test.mjs": start, "c.test.mjs": testFile([["c", true]]), "b.test.mjs": testFile([["b1", true], ["b2", true]]) });
-    write(moved, "a.test.mjs", skip(start));
-    git(moved, ["mv", "b.test.mjs", "b.mjs"]);
-    commit(moved, "Set one aside, and rename a file so that nothing collects it");
-    assert.equal(gate(moved).code, 1);
-    // Before the commit as well: the files as they are now are what is judged.
-    const loose = repo({ "a.test.mjs": rows([1, 2]) });
-    write(loose, "a.test.mjs", skip(rows([1, 2])));
-    assert.equal(gate(loose).code, 0);
-    write(loose, "a.test.mjs", skip(rows([1])));
-    assert.equal(gate(loose).code, 1);
-  });
-
-  it("knows a red base from a copy that lacks something, whatever a test prints", () => {
-    const old = (skip, log) => `import { describe, it } from "node:test";\nimport { readFileSync } from "node:fs";\ndescribe("old", ${skip ? "{ skip: true }, () => { // reason: the file was never committed" : "() => {"}\n  it("reads", () => readFileSync("never-committed.txt"));\n  it("too", () => {});\n});\nit("b", () => ${log ? 'console.log("ENOENT: no such file or directory, open \'/tmp/cache/" + Math.random().toString(36) + "\'")' : "{}"});\n`;
-    for (const log of [true, false]) {
-      const dir = repo({ "a.test.mjs": old(false, log) });
-      write(dir, "notes.txt", "x\n");
-      commit(dir, "notes");
+  it("shows what the copy of the base says, because it may only lack something", () => {
+    const reads = (path, more = "") => `import { it } from "node:test";\nimport { readFileSync } from "node:fs";\nimport { basename } from "node:path";\nit("handles errors", () => {});\nit("a", () => { readFileSync(${path}); ${more} });\n`;
+    // Ignored by git, or beside the checkout: either way only the checkout has it.
+    for (const [path, make] of [
+      ['"data.txt"', (dir) => write(dir, "data.txt", "1\n")],
+      ['"../" + basename(process.cwd()) + "-shared.txt"', (dir) => write(`${dir}-shared.txt`, "", "1\n") ],
+    ]) {
+      const dir = repo({ ".gitignore": "data.txt\n", "a.test.mjs": reads(path) });
+      make(dir);
+      write(dir, "ok.txt", "1\n");
+      commit(dir, "ok");
+      const green = gate(dir);
+      assert.equal(green.code, 0, "the checkout is green, and only that decides");
+      assert.match(green.report.warnings.find((w) => w.code === "base-not-measured").message, /ENOENT/);
+      write(dir, "a.test.mjs", reads(path, 'throw new Error("no");'));
+      commit(dir, "break");
       const r = gate(dir);
       assert.equal(r.code, 3, r.text);
-      write(dir, "a.test.mjs", old(true, log));
-      commit(dir, "Set the group aside");
-      const aside = gate(dir);
-      assert.equal(aside.code, 0, aside.text);
+      assert.match(r.report.message, /ENOENT.*setup/s, "it says why the copy is red, and what to do if that is not the base's fault");
+      if (!path.includes("data")) continue;
+      const config = JSON.parse(readFileSync(join(dir, ".entropy/gate.json"), "utf8"));
+      write(dir, ".entropy/gate.json", JSON.stringify({ ...config, setup: ["node", "-e", 'require("fs").writeFileSync("data.txt", "1")'] }));
+      write(dir, "a.test.mjs", reads(path));
+      commit(dir, "Set up the copy");
+      git(dir, ["branch", "-f", "main"]);
+      write(dir, "a.test.mjs", reads(path, 'throw new Error("no");'));
+      assert.equal(gate(dir).code, 1, "with setup the base is green in the copy, so this failure is new");
     }
-    // An ordinary fault may say "cannot read" or "cannot find" as well, and need not look the same on the branch.
-    for (const error of ["Cannot read properties of undefined (reading 'x')", "Cannot find name 'cart'"]) {
-      const fails = (message) => `import { it } from "node:test";\nit("old", () => { throw new TypeError(${JSON.stringify(message)}); });\nit("b", () => {});\n`;
-      const dir = repo({ "a.test.mjs": fails(error) });
-      write(dir, "a.test.mjs", fails("something else"));
-      commit(dir, "Get further");
-      assert.equal(gate(dir).code, 3, error);
-    }
+    const long = repo({ "a.test.mjs": `import { it } from "node:test";\nit("handles errors", () => {});\nit("old", () => { throw new Error("the total is off\\nby one"); });\n` });
+    write(long, "notes.txt", "x\n");
+    assert.match(gate(long).report.message, /says: the total is off by one/, "a message of several lines");
     // A test command whose output nobody can count is red on the base like any other.
     const plain = repo({ "a.test.mjs": testFile([["a", false]]) });
     const config = JSON.parse(readFileSync(join(plain, ".entropy/gate.json"), "utf8"));
@@ -263,30 +241,6 @@ describe("a red check never passes", () => {
     git(plain, ["branch", "-f", "main"]);
     write(plain, "notes.txt", "x\n");
     assert.equal(gate(plain).code, 3);
-  });
-
-  it("does not excuse a broken branch because the base copy lacks something", () => {
-    const dir = repo({ ".gitignore": "data.txt\n", "a.test.mjs": `import { it } from "node:test";\nimport { readFileSync } from "node:fs";\nit("a", () => { readFileSync("data.txt"); });\n` });
-    write(dir, "data.txt", "1\n");
-    write(dir, "ok.txt", "1\n");
-    commit(dir, "ok");
-    assert.equal(gate(dir).code, 0, "the checkout is green, and only that decides");
-    write(dir, "a.test.mjs", `import { it } from "node:test";\nit("a", () => { throw new Error("no"); });\n`);
-    commit(dir, "break");
-    const r = gate(dir);
-    assert.equal(r.code, 1, "the copy lacks data.txt, so nothing shows that this failure is an old one");
-    assert.match(r.report.warnings.find((w) => w.code === "base-not-measured").message, /lacks/);
-    // The same when the runner itself is missing there, as with packages that setup does not install.
-    const bare = repo({ ".gitignore": "run.mjs\n", "a.test.mjs": testFile([["a", true]]) });
-    write(bare, "run.mjs", 'import "./a.test.mjs";\n');
-    const config = JSON.parse(readFileSync(join(bare, ".entropy/gate.json"), "utf8"));
-    config.checks[0].argv = ["node", "--test", "--test-reporter=tap", "run.mjs"];
-    write(bare, ".entropy/gate.json", JSON.stringify(config));
-    commit(bare, "own runner");
-    git(bare, ["branch", "-f", "main"]);
-    write(bare, "a.test.mjs", testFile([["a", false]]));
-    commit(bare, "break");
-    assert.equal(gate(bare).code, 1);
   });
 });
 
@@ -324,18 +278,18 @@ describe("a fix brings a test that failed before it", () => {
   const testing = (body) =>
     `import { it } from "node:test";\nimport assert from "node:assert/strict";\nimport { value } from "./v.mjs";\nit("old", () => assert.ok(true || value));\n${body}\n`;
 
-  it("rejects a regression test that passes on the old code and accepts one that fails there", () => {
-    for (const [body, code] of [
-      ['it("fixes it", () => assert.ok(value));', 1],
-      ['it("fixes it", () => assert.equal(value(), 2));', 0],
+  it("warns about a regression test that passes on the old code, and accepts one that fails there", () => {
+    for (const [body, warns] of [
+      ['it("fixes it", () => assert.ok(value));', true],
+      ['it("fixes it", () => assert.equal(value(), 2));', false],
     ]) {
       const dir = repo({ "v.mjs": src(1), "a.test.mjs": testing("") });
       write(dir, "v.mjs", src(2));
       write(dir, "a.test.mjs", testing(body));
       commit(dir, "fix: return two");
       const r = gate(dir);
-      assert.equal(r.code, code, r.text);
-      assert.equal(r.report.findings.some((f) => f.rule === "vacuous-fix"), code === 1);
+      assert.equal(r.code, 0, r.text);
+      assert.equal(r.report.warnings.some((w) => w.code === "fix-proof-unclear" && /return two/.test(w.message)), warns, r.text);
     }
   });
 });
@@ -354,115 +308,50 @@ describe("a fix is judged by its tests alone", () => {
     const local = 'import { readFileSync } from "node:fs";\nit("reads a local file", () => readFileSync("local.txt"));';
     const r = fixed({}, { "a.test.mjs": test(local) });
     assert.equal(r.code, 0, r.text);
-    assert.ok(r.report.warnings.some((w) => w.code === "fix-proof-unclear"));
+    assert.match(r.report.warnings.find((w) => w.code === "fix-proof-unclear").message, /even with the fix/);
   });
-  it("does not blame the fix when the tests load code from somewhere else", () => {
-    // Stands in for an editable install, PYTHONPATH or any other road back to the checkout.
+  it("only warns when it cannot see why the tests pass on the old code", () => {
+    // They load the code from somewhere else, as an editable install or PYTHONPATH makes them do.
     const elsewhere = tmpDir("live-");
     write(elsewhere, "v.mjs", v(2));
-    const test2 = (body) => `import { it } from "node:test";\nimport assert from "node:assert/strict";\nconst { v } = await import(${JSON.stringify(join(elsewhere, "v.mjs"))});\nit("old", () => assert.ok(v));\n${body}\n`;
-    const r = fixed({ "a.test.mjs": test2("") }, { "a.test.mjs": test2('it("two", () => assert.equal(v, 2));') });
-    assert.equal(r.code, 0, r.text);
-    assert.ok(r.report.warnings.some((w) => w.code === "fix-proof-unclear"));
+    const away = (body) => `import { it } from "node:test";\nimport assert from "node:assert/strict";\nconst { v } = await import(${JSON.stringify(join(elsewhere, "v.mjs"))});\nit("old", () => assert.ok(v));\n${body}\n`;
+    const cases = [
+      [{ "a.test.mjs": away("") }, { "a.test.mjs": away('it("two", () => assert.equal(v, 2));') }],
+      [{}, { "web/w.test.mjs": test('it("two", () => assert.equal(v, 2));') }], // no check runs this one
+      [{}, { "v.mjs": `// the value\n${v(1)}`, "a.test.mjs": `// the test\n${test("")}` }], // a typo
+    ];
+    for (const [base, head] of cases) {
+      const r = fixed(base, head);
+      assert.equal(r.code, 0, r.text);
+      assert.match(r.report.warnings.find((w) => w.code === "fix-proof-unclear").message, /fix: v is two/);
+    }
   });
-  it("takes a type checker's failure on the old code as proof", () => {
-    // Stands in for tsc: a test that is wrong only in its types passes when run.
-    const types = 'import { readFileSync } from "node:fs";\nif (readFileSync("a.test.mjs", "utf8").includes("two") && !readFileSync("v.mjs", "utf8").includes("2")) throw new Error("TS2345");\n';
-    const dir = repo({ "v.mjs": v(1), "a.test.mjs": test(""), "types.mjs": types });
+  it("only warns when a type check or a build is what shows the fault, also once a later commit repairs that check", () => {
+    // Stands in for tsc with generated types: a test that is wrong only in its types passes when run.
+    const types = 'import { readFileSync } from "node:fs";\nreadFileSync("generated.txt");\nif (readFileSync("a.test.mjs", "utf8").includes("two") && !readFileSync("v.mjs", "utf8").includes("2")) throw new Error("TS2345");\n';
+    const dir = repo({ "v.mjs": v(1), "a.test.mjs": test(""), "types.mjs": types, ".gitignore": "generated.txt\n" });
     const config = JSON.parse(readFileSync(join(dir, ".entropy/gate.json"), "utf8"));
     config.checks.push({ id: "types", kind: "command", argv: ["node", "types.mjs"], parser: "exit-code" });
     write(dir, ".entropy/gate.json", JSON.stringify(config));
     commit(dir, "Check types");
     git(dir, ["branch", "-f", "main"]);
+    write(dir, "generated.txt", "types\n");
     write(dir, "v.mjs", v(2));
     write(dir, "a.test.mjs", test('it("two", () => assert.ok(v));'));
     commit(dir, "fix: accept two");
-    const r = gate(dir);
-    assert.equal(r.code, 0, r.text);
-    assert.equal(r.report.warnings.some((w) => w.code === "fix-proof-unclear"), false);
-    write(dir, "a.test.mjs", test('it("other", () => assert.ok(v));'));
-    git(dir, ["add", "-A"]);
-    git(dir, ["commit", "--amend", "-m", "fix: accept two"]);
-    assert.equal(gate(dir).code, 1, "no check fails on the old code");
-  });
-  /** `check.mjs` is a second check beside the tests; it lands on main first. */
-  const withCheck = (files, more = {}) => {
-    const dir = repo({ "v.mjs": v(1), "a.test.mjs": test(""), ...files });
-    const config = JSON.parse(readFileSync(join(dir, ".entropy/gate.json"), "utf8"));
-    config.checks.push({ id: "second", kind: "command", argv: ["node", "check.mjs"], parser: "exit-code" });
-    write(dir, ".entropy/gate.json", JSON.stringify({ ...config, ...more }));
-    commit(dir, "Add a second check");
-    git(dir, ["branch", "-f", "main"]);
-    return dir;
-  };
-  const vacuous = test('it("two", () => assert.ok(v));');
-  // Stands in for a linter: red while v.mjs holds a leftover, whatever the tests say.
-  const lint = 'import { readFileSync } from "node:fs";\nif (readFileSync("v.mjs", "utf8").includes("leftover")) throw new Error("v.mjs: unused");\n';
-  it("does not take a check that was red without the new tests for proof", () => {
-    const dir = withCheck({ "check.mjs": lint });
-    write(dir, "v.mjs", `${v(1)}// leftover\n`);
-    commit(dir, "Leave something behind");
-    write(dir, "v.mjs", v(2));
-    write(dir, "a.test.mjs", vacuous);
-    commit(dir, "fix: v is two");
-    const r = gate(dir);
-    assert.equal(r.code, 1, r.text);
-    assert.ok(r.report.findings.some((f) => f.rule === "vacuous-fix"));
-    // The same in one commit, on a base that was red already.
-    const red = withCheck({ "check.mjs": lint, "v.mjs": `${v(1)}// leftover\n` });
-    write(red, "v.mjs", v(2));
-    write(red, "a.test.mjs", vacuous);
-    commit(red, "fix: v is two");
-    assert.equal(gate(red).code, 1);
-    // Still red at the fix, and cleaned up later. The linter works in the copy, so nothing is unclear.
-    const later = withCheck({ "check.mjs": lint });
-    write(later, "v.mjs", `${v(1)}// leftover\n`);
-    commit(later, "Leave something behind");
-    write(later, "v.mjs", `${v(2)}// leftover\n`);
-    write(later, "a.test.mjs", vacuous);
-    commit(later, "fix: v is two");
-    write(later, "v.mjs", v(2));
-    commit(later, "Clean up");
-    const l = gate(later);
-    assert.equal(l.code, 1, l.text);
-    // Red before, and it names the new test: nobody can tell which complaint is which.
-    const both = `${lint.replace("throw new Error(", "process.exitCode = 1, console.log(")}if (readFileSync("a.test.mjs", "utf8").includes("two") && !readFileSync("v.mjs", "utf8").includes("2")) throw new Error("a.test.mjs: TS2345");\n`;
-    const mixed = withCheck({ "check.mjs": both, "v.mjs": `${v(1)}// leftover\n` });
-    write(mixed, "v.mjs", v(2));
-    write(mixed, "a.test.mjs", vacuous);
-    commit(mixed, "fix: v is two");
-    const m = gate(mixed);
-    assert.equal(m.code, 0, m.text);
-    assert.match(m.report.warnings.find((w) => w.code === "fix-proof-unclear").message, /second was red/);
-  });
-  it("does not call a fix vacuous while a check cannot run in the copy", () => {
-    // Stands in for a type checker that needs generated types, which git ignores.
-    const types = 'import { readFileSync } from "node:fs";\nreadFileSync("generated.txt");\nif (readFileSync("a.test.mjs", "utf8").includes("two") && !readFileSync("v.mjs", "utf8").includes("2")) throw new Error("TS2345");\n';
-    const change = (more) => {
-      const dir = withCheck({ "check.mjs": types, ".gitignore": "generated.txt\n" }, more);
-      write(dir, "generated.txt", "types\n");
-      write(dir, "v.mjs", v(2));
-      write(dir, "a.test.mjs", vacuous);
-      commit(dir, "fix: accept two");
-      return gate(dir);
-    };
-    const bare = change({});
-    assert.equal(bare.code, 0, bare.text);
-    assert.match(bare.report.warnings.find((w) => w.code === "fix-proof-unclear").message, /second .*setup/);
-    const made = change({ setup: ["node", "-e", 'require("fs").writeFileSync("generated.txt", "types")'] });
-    assert.equal(made.code, 0, made.text);
-    assert.ok(!made.report.warnings.some((w) => w.code === "fix-proof-unclear"), made.text);
+    const before = gate(dir);
+    git(dir, ["add", "-f", "generated.txt"]);
+    commit(dir, "Track the generated types");
+    for (const r of [before, gate(dir)]) {
+      assert.equal(r.code, 0, r.text);
+      assert.match(r.report.warnings.find((w) => w.code === "fix-proof-unclear").message, /type check/);
+    }
   });
   it("says so when a changed file may be a test under a name it does not know", () => {
-    const r = fixed({}, { "check_test_cart.mjs": "export {};\n" });
-    assert.match(r.report.warnings.find((w) => w.code === "fix-without-test").message, /check_test_cart\.mjs/);
-  });
-  it("only warns when the changed tests are not shown to have run", () => {
-    const other = fixed({}, { "web/w.test.mjs": test('it("two", () => assert.equal(v, 2));') });
-    assert.equal(other.code, 0, other.text);
-    assert.ok(other.report.warnings.some((w) => w.code === "fix-proof-unclear"));
-    const typo = fixed({}, { "v.mjs": `// the value\n${v(1)}`, "a.test.mjs": `// the test\n${test("")}` });
-    assert.equal(typo.code, 0, typo.text);
+    for (const path of ["check_test_cart.mjs", "labTests/cart.mjs"]) {
+      const r = fixed({}, { [path]: "export {};\n" });
+      assert.ok(r.report.warnings.find((w) => w.code === "fix-without-test").message.includes(path), r.text);
+    }
   });
 });
 

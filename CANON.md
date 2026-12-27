@@ -7,7 +7,7 @@ Each rule names what holds it. "Judgement" is an honest answer, and a gap you ca
 3. A check that is red, or could not look, is never a pass. Held by: `base_red`, `base_unreadable`, `no_units`
 4. A change never edits its own judge. Held by: `gate-changed`, `climb.mjs`
 5. A result covers one exact version. Any later edit makes it stale. Held by: `tree_changed`, `gate_stale`, `stale_review`
-6. A check or a test counts only after it has failed for the right reason. Held by: `vacuous-fix`, `unproven_rule`
+6. A check or a test counts only after it has failed for the right reason. Held by: `unproven_rule`; for a fix only a warning, `fix-proof-unclear`
 7. Fewer tests running is not green. Held by: `tests-dropped`, `test-off`
 8. Ask the owner only what they alone can decide, with a recommended answer. Held by: `pr_body`
 9. Repair the first place it went wrong. If a class returns, attack the premise. Held by: `review.mjs`

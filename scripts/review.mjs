@@ -12,6 +12,7 @@ import { EXIT, bad, lastRunPath, resolveBase, summaryLine, topOf, treeId } from 
 
 const LEDGER = ".entropy/review.jsonl";
 const LEDGERS = [LEDGER, ".entropy/climb.tsv"];
+const OURS = ["--", ":/", ...LEDGERS.map((l) => `:(exclude,top)${l}`)]; // everything but the ledgers
 const MAX_ROUNDS = 3;
 const MAX_NOTES = 3;
 const MAX_BODY_LINES = 60;
@@ -32,8 +33,8 @@ const isAncestor = (cwd, a, b) => {
 /** "Ann <ann@example.org>" as a name and an address, in lower case. */
 const person = (who) => [who.replace(/<[^>]*>/, ""), /<([^>]*)>/.exec(who)?.[1] || ""].map((p) => p.trim().toLowerCase()).filter(Boolean);
 /** Did a person decide anything in this merge? Git makes it again by itself and shows what differs. */
-function mergeHasEdits(cwd, id, parents, paths) {
-  const show = (how) => git(cwd, ["-c", "log.showSignature=false", "show", how, "--no-ext-diff", "--format=", id, ...paths]).trim() !== "";
+function mergeHasEdits(cwd, id, parents) {
+  const show = (how) => git(cwd, ["-c", "log.showSignature=false", "show", how, "--no-ext-diff", "--format=", id, ...OURS]).trim() !== "";
   if (parents.split(" ").length > 2) return show("--cc");
   try {
     return show("--remerge-diff");
@@ -43,13 +44,12 @@ function mergeHasEdits(cwd, id, parents, paths) {
 }
 /** Who wrote the change, and where. Merging the target in is not writing, unless the merge has edits of its own. */
 function authorsOf(cwd, base) {
-  const paths = ["--", ":/", ...LEDGERS.map((l) => `:(exclude,top)${l}`)];
   const list = (...which) => git(cwd, ["-c", "log.showSignature=false", "log", "--format=%H%x1f%P%x1f%an <%ae>%x1f%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x1e)", ...which]).split("\n").filter(Boolean).map((l) => l.split("\x1f"));
   const range = `${base.commit}..HEAD`;
   // Given paths, git leaves out a merge that took one side whole, so merges are listed without them.
-  const commits = [...list("--no-merges", "--full-history", range, ...paths), ...list("--merges", range)];
+  const commits = [...list("--no-merges", "--full-history", range, ...OURS), ...list("--merges", range)];
   return commits.flatMap(([id, parents, who, helpers]) => {
-    if (parents.includes(" ") && !mergeHasEdits(cwd, id, parents, paths)) return [];
+    if (parents.includes(" ") && !mergeHasEdits(cwd, id, parents)) return [];
     return [who, ...helpers.split("\x1e").filter(Boolean)].map((w, i) => ({ names: person(w), where: `${i ? "a co-author" : "the author"} of ${id.slice(0, 7)}` }));
   });
 }
@@ -176,8 +176,9 @@ function checkAnswer(cwd, a, state, author, tree) {
     const commit = git(cwd, ["rev-parse", "--verify", `${a.evidence}^{commit}`]).trim();
     if (f.head && isAncestor(cwd, commit, f.head)) refuse(`${a.evidence} was made before this finding, so it cannot be the fix`);
     if (f.tree && tree === f.tree) refuse("the code has not changed since this finding was raised");
-    const patch = (range) => (git(cwd, ["diff-tree", "-r", "--root", "--no-commit-id", "--name-only", range]).split("\n").some((p) => p && !LEDGERS.includes(p)));
-    if (!patch(commit)) refuse(`${a.evidence} changes no code`);
+    const parents = git(cwd, ["-c", "log.showSignature=false", "log", "-1", "--format=%P", commit]).trim();
+    const edits = parents.includes(" ") ? mergeHasEdits(cwd, commit, parents) : git(cwd, ["diff-tree", "-r", "--root", "--no-commit-id", "--name-only", commit, ...OURS]).trim() !== "";
+    if (!edits) refuse(`${a.evidence} changes no code of its own; name the commit that does`);
     a.evidence = commit;
   } else if ((BLOCKS.has(f.severity) || a.status === "accepted") && !outsider(a.by, author)) {
     refuse(`needs \`by\`, someone other than the author: ${notOutside(a.by, author)}`);

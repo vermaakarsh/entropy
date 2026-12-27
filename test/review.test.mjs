@@ -349,6 +349,28 @@ describe("the ledger survives ordinary git work", () => {
     for (const side of ["--ours", "--theirs"]) assert.match(merged((l) => l(2, 1), (l) => l(3, 1), side).text, /Rita is the author/, `keeping ${side} is a choice`);
   });
 
+  it("takes a fix made while solving a merge conflict, but not a merge that git made alone", () => {
+    const dir = repo();
+    firstRound(dir);
+    const id = idIn(record(dir, { verdict: "CHANGES", findings: [blocker()] }).text);
+    save(dir, "The ledger");
+    const land = (path, text) => {
+      git(dir, ["switch", "-q", "main"]);
+      write(dir, path, text);
+      save(dir, "main moves on");
+      git(dir, ["switch", "-q", "work"]);
+    };
+    const answer = () => record(dir, { answers: [{ id, status: "fixed", evidence: "HEAD" }] }).text;
+    land("other.mjs", "export const o = 1;\n");
+    git(dir, ["merge", "-q", "--no-edit", "main"]);
+    assert.match(answer(), /changes no code of its own/);
+    land("src.mjs", "export const a = 7;\n");
+    assert.throws(() => git(dir, ["merge", "-q", "--no-edit", "main"]));
+    write(dir, "src.mjs", "export const a = 5;\n");
+    save(dir, "Solve the conflict, and repair the total");
+    assert.match(answer(), /recorded 1 answer/i);
+  });
+
   it("says how a fresh context of the author's own model signs", () => {
     const dir = repo();
     write(dir, "c.mjs", "export const c = 1;\n");

@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { git, REPO_ROOT, runNode, tmpDir, write } from "./helpers.mjs";
 
 const GATE = join(REPO_ROOT, "scripts/gate.mjs");
@@ -206,6 +206,63 @@ describe("each side runs its own code", () => {
     const r = climb(dir);
     assert.equal(r.verdict, "INVALID", r.text);
     assert.match(r.reasons.join(), /setup/);
+  });
+
+  it("does not let a copy write into a package that is linked from another folder", () => {
+    const build = 'import { readFileSync, writeFileSync } from "node:fs";\nwriteFileSync("node_modules/linked/dist.txt", "rebuilt in a copy");\nconsole.log(Number(readFileSync("knob", "utf8")));\n';
+    for (const [at, form] of [["linked", "absolute"], ["linked", "relative"], ["deep/node_modules/linked", "absolute"]]) {
+      const parent = tmpDir("linked-");
+      write(parent, "sibling/dist.txt", "mine");
+      const dir = repo({ "eval.mjs": at === "linked" ? build : readKnob, knob: "10" }, { knob: "5" });
+      mkdirSync(join(dir, "node_modules", at, ".."), { recursive: true });
+      const from = realpathSync(join(dir, "node_modules", at, ".."));
+      symlinkSync(form === "absolute" ? join(parent, "sibling") : relative(from, realpathSync(join(parent, "sibling"))), join(from, "linked"));
+      const r = climb(dir);
+      assert.equal(readFileSync(join(parent, "sibling/dist.txt"), "utf8"), "mine", form);
+      assert.equal(r.verdict, "INVALID", r.text);
+      assert.match(r.reasons.join(), /linked .*setup/);
+      // With setup, which installs packages, the folder is left out and made anew.
+      const made = climb(dir, { id: "x2", setup: ["node", "-e", 'require("fs").mkdirSync("node_modules/linked", { recursive: true })'] });
+      assert.deepEqual([made.before, made.after], [10, 5], made.text);
+      assert.equal(readFileSync(join(parent, "sibling/dist.txt"), "utf8"), "mine", form);
+    }
+    // A native build leaves a link to the interpreter it used. That is read, not built.
+    const native = repo({ "eval.mjs": readKnob, knob: "10" }, { knob: "5" });
+    mkdirSync(join(native, "node_modules/native/build/node_gyp_bins"), { recursive: true });
+    symlinkSync(process.execPath, join(native, "node_modules/native/build/node_gyp_bins/python3"));
+    assert.equal(climb(native).verdict, "KEEP");
+  });
+
+  it("gives the copy its submodules, at the commit that each side names", () => {
+    const inner = repo({ "deep.txt": "deep\n" });
+    const lib = repo({ "status.txt": "one\n" });
+    git(lib, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", inner, "inner"]);
+    save(lib, "nested");
+    const test = (more) => `import { it } from "node:test";\nimport { readFileSync } from "node:fs";\nreadFileSync("lib/status.txt");\nreadFileSync("lib/inner/deep.txt");\nit("a", () => {});\n${more}`;
+    const dir = repo({ "a.test.mjs": test('it("b", () => {});\n'), "eval.mjs": 'import { readFileSync } from "node:fs";\nconsole.log(readFileSync("lib/status.txt", "utf8") === "one\\n" ? 10 : 5);\n', ".entropy/gate.json": config() });
+    git(dir, ["switch", "-q", "main"]);
+    git(dir, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "lib"]);
+    git(dir, ["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init", "--recursive"]);
+    save(dir, "Use lib");
+    git(dir, ["switch", "-q", "-C", "try"]);
+    write(dir, "a.test.mjs", test(""));
+    save(dir, "Lose a test");
+    const r = JSON.parse(runNode([GATE, "run", "--cwd", dir, "--json"]).stdout);
+    assert.deepEqual([r.reason, r.checks[0].base.total], ["tests-dropped", 2], JSON.stringify(r));
+    // Each side reads its own version, and what it writes stays in the copy.
+    write(dir, "lib/status.txt", "two\n");
+    git(join(dir, "lib"), ["config", "user.email", "dev@example.test"]);
+    git(join(dir, "lib"), ["config", "user.name", "Entropy Test"]);
+    save(join(dir, "lib"), "two");
+    save(dir, "Take the new lib");
+    const c = climb(dir);
+    assert.deepEqual([c.before, c.after, c.verdict], [10, 5, "KEEP"], c.text);
+    // One that is not checked out here is empty in the copy as well. One that lacks the commit cannot be measured.
+    git(dir, ["submodule", "deinit", "-q", "-f", "lib"]);
+    assert.match(climb(dir, { id: "x2" }).reasons.join(), /ENOENT/);
+    const bare = repo({ "status.txt": "one\n" });
+    renameSync(join(bare, ".git"), join(dir, "lib/.git"));
+    assert.match(runNode([GATE, "run", "--cwd", dir]).stdout, /WARN \[base-not-measured\] the submodule lib lacks commit.*fetch/);
   });
 
   it("follows a workspace link to the copy's own package", () => {

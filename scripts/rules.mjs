@@ -20,7 +20,7 @@ const TS = /\.(?:[cm]?tsx?|vue|svelte)$/;
 const PY = /\.pyi?$/;
 const TEST = new RegExp(
   [
-    /(?:^|\/)(?:tests?|__tests__|spec|androidTest|Tests)\/|(?:^|\/)[^/]*Tests\/.*\.(?:cs|fs|vb|swift|mm?|php)$/, // folders
+    /(?:^|\/)(?:tests?|__tests__|spec|androidTest|Tests|(?:unit|integration|functional|acceptance|system|smoke|regression|contract|e2e|api|ui)(?:[-_]?tests?|Tests?))\/|(?:^|\/)[^/]*Tests\/.*\.(?:cs|fs|vb|swift|mm?|php)$/, // folders
     /\.(?:(?:[\w-]+-)?(?:test|spec)(?:-d)?|cy)\.[cm]?[jt]sx?$/, // a.test.ts, a.e2e-spec.ts, a.test-d.ts, a.cy.ts
     /(?:^|\/)(?:test_[^/]+\.\w+|(?:tests|conftest)\.py)$|_(?:test|spec|unittest)\.\w+$/,
     /(?:[a-z0-9]Tests?\d*|TestCase|TestSuite|Spec)\.(?:java|kts?|cs|swift|scala|php|mm?|c|cc|cpp|cxx)$|Suite\.scala$/,
@@ -108,12 +108,11 @@ export const RULES = [
   },
   {
     id: "test-off", kind: "suppression", files: CODE,
-    fix: "Run the test, delete it with a `Tests-Removed:` note, or add `reason: <why>`.",
-    re: /\b(?:it|test|describe|context|suite)\.(?:skip|todo|fixme)\b|(?<![.\w])x(?:it|describe|test)\(|@pytest\.mark\.(?:skip|skipif|xfail)\b|@unittest\.skip|\bt\.Skip\w*\(|#\[ignore\b|@(?:Disabled|Ignore)\b/,
-    // Ways of skipping that are often decided while the tests run. They need no reason, but one that is given counts.
-    also: /\bpytest\.(?:mark\.(?:skip|skipif|xfail)\b|skip\()|\b(?:it|test|describe|context|suite)\(\s*(?:(["'`])(?:(?!\1).)*\1|[\w.$]+)\s*,\s*\{[^{}]*\b(?:skip|todo)\s*:/,
-    bad: [["a.test.ts", j("it.sk", 'ip("x")')], ["a.rs", j("#[ig", "nore]")]],
-    good: [["a.ts", "list.skip(1)"], ["a.rs", '#[ignore = "needs a device"]']],
+    fix: "Run the test, or add `reason: <why>` here. If it ran before, a commit line `Tests-Removed: <why>` must say so too.",
+    // Only a test that is always off. One that is skipped by a condition is decided while the tests run.
+    re: /\b(?:it|test|describe|context|suite)\.(?:skip|todo|fixme)\b|(?<![.\w])x(?:it|describe|test)\(|@pytest\.mark\.(?:skip|skipif|xfail)\b|\bpytestmark\s*=\s*\[?\s*pytest\.mark\.skip\b(?!\($)|@unittest\.skip|\bt\.Skip\w*\(|#\[ignore\b|@(?:Disabled|Ignore)\b|\b(?:it|test|describe|context|suite)\(\s*(?:(["'`])(?:\\.|(?!\1).)*\1|[\w.$]+)\s*,\s*\{[^{}]*\b(?:skip|todo)\s*:\s*(?:true\b|["'`])/,
+    bad: [["a.test.ts", j("it.sk", 'ip("x")')], ["a.rs", j("#[ig", "nore]")], ["a.test.mjs", j('it("x", { sk', "ip: true }, () => {")]],
+    good: [["a.ts", "list.skip(1)"], ["a.rs", '#[ignore = "needs a device"]'], ["a.test.mjs", 'it("x", { skip: !hasDocker }, () => {']],
   },
   {
     id: "test-focus", kind: "suppression", files: JS,
@@ -141,13 +140,15 @@ const PAIRS = new Set(
 );
 
 // Abbreviations and small words, whose letter pairs say nothing.
-const SMALL = /^(?:api|app|aws|csrf|db|gcp|github|http|https|id|in|is|it|jwt|my|no|oauth|of|on|or|rsa|sql|ssh|ssl|smtp|tls|to|ui|xsrf)$/;
+const SMALL = /^(?:api|app|aqua|aws|bg|csrf|cyan|db|fuchsia|gcp|github|http|https|id|in|is|it|jwt|my|navy|no|oauth|of|on|or|rsa|sky|sql|ssh|ssl|smtp|tls|to|ui|xsrf)$/;
 // Terms that hold a digit, as in OAuth2ClientSecretPost.
 const TERMS = /(?<![a-z])(?:o?auth[02]|sha(?:1|256|384|512)|md5|[he]s(?:256|384|512)|rs256|base64|utf8|s3|ec2|k8s|http2|x509|v\d{1,2})(?![a-z\d])|(?:OAuth2|Auth0|Sha(?:1|256|512)|SHA(?:1|256|512)|Md5|MD5|Base64|Utf8|S3|EC2|K8s|X509|V\d{1,2})(?![a-z\d])/g;
 // A number that stands apart, in one letter case: test-token-123, --gray-500, AWS_SESSION_TOKEN_2.
 const LABEL = /^[-_]*(?:[a-z]+(?:[-_.:](?:[a-z]+|\d{1,4}))+|[A-Z]+(?:_(?:[A-Z]+|\d{1,4}))+)$/;
 // Says where a secret is kept, is the version of a package, or is a variable's name.
 const REFERENCE = /^(?:arn|op|vault|ssm|secretsmanager|gcp-?sm|sops|env|file):|^projects\/|^[~^v]?\d+(?:\.\d+)+(?:-[a-z]+[.\d]*)?$/i;
+// A CSS variable or a command line flag: --cyan-950, var(--radius-2xl), --token-file.
+const DASHED = /^(?:var\()?--[a-z][a-z0-9-]*\)?$/;
 const VARIABLE = /^_?(?:[A-Z]+(?:_[A-Z]+)+|[a-z]+(?:_[a-z]+)+)$/;
 
 /**
@@ -157,6 +158,7 @@ const VARIABLE = /^_?(?:[A-Z]+(?:_[A-Z]+)+|[a-z]+(?:_[a-z]+)+)$/;
  */
 export function isWords(value, password = false) {
   if (REFERENCE.test(value) || VARIABLE.test(value) || /^(.)\1+$/u.test(value)) return true;
+  if (!password && DASHED.test(value)) return true;
   if (/[^\x00-\x7f]/.test(value)) {
     // Chinese, Russian and the like: only a longer part in ASCII can be a generated value.
     if (/(?!\p{Script=Latin})\p{L}/u.test(value)) return value.split(/[^\x00-\x7f]+/).every((part) => part.length < 8 || isWords(part, password));
@@ -192,7 +194,7 @@ function commentOf(path, text) {
 
 // A reason counts in a comment, or as the text a marker itself prints. Never in another string or as a variable.
 const REASON = /\breason\s*[:=]\s*\S{3,}/i;
-const PRINTED = /#\[ignore\s*=\s*"[^"]{3,}|\bpytest\.skip\(\s*[fr]?["'][^"']{3,}|\{[^{}]*\bskip\s*:(?:[^,{}]*(?:&&|\|\||\?))?\s*["'`][^"'`]{3,}/;
+const PRINTED = /#\[ignore\s*=\s*"[^"]{3,}|\{[^{}]*\b(?:skip|todo)\s*:\s*["'`][^"'`]{3,}/;
 const gaveReason = (rule, { path, text }) => (rule.reason || REASON).test(commentOf(path, text)) || (PY.test(path) && /\(.*\breason\s*=\s*["'][^"']{3,}/.test(text)) || (rule.id === "test-off" && PRINTED.test(text));
 export const hash16 = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
@@ -214,9 +216,9 @@ export function scanLines(rows, { rules = RULES, knownSafe = [] } = {}) {
           if (PLACEHOLDER.test(value) || safe.has(id) || (rule.words && isWords(value, /passw(?:or)?d["'`]?\s*(?::=|=>|[:=])/i.test(match[0])))) continue;
           findings.push({ ...hit, safe_id: id, message: row.commit ? `${hit.message} (in history, commit ${row.commit.slice(0, 7)})` : hit.message });
         }
-      } else if (rule.re.test(row.text) || rule.also?.test(row.text)) {
+      } else if (rule.re.test(row.text)) {
         if (gaveReason(rule, row)) warnings.push({ code: "reasoned-exception", rule: rule.id, path: row.path, line: row.line, message: `${rule.id} allowed with a written reason` });
-        else if (rule.re.test(row.text)) findings.push(hit);
+        else findings.push(hit);
       }
     }
   }

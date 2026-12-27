@@ -30,7 +30,7 @@ Tests on tidy data do not show that real use works. Before calling a change done
 
 Work in vertical slices: one failing behavioral test, then the smallest change that passes it.
 A test for a fix counts only after it failed on the old code. Name the commit `fix: ...` and the
-gate replays its tests on the code just before it.
+gate replays its tests on the code just before it, and warns if none fails there.
 Work out the expected value by hand or from an outside source, before seeing the output.
 Banned anti-patterns:
 
