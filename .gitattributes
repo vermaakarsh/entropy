@@ -1,1 +1,2 @@
-climb/decision.tsv merge=union
+.entropy/review.jsonl merge=union
+.entropy/climb.tsv merge=union

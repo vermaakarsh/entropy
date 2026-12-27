@@ -6,8 +6,20 @@
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { jaccard, parseFrontmatter } from "./check-skills.mjs";
+import { isMain } from "./rules.mjs";
+import { jaccard } from "./check-skills.mjs";
+
+/** Other packs write ordinary YAML, so read only the few keys needed, and leniently. */
+function readHeader(text) {
+  const block = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
+  if (!block) throw new Error("no frontmatter");
+  const get = (key) => {
+    const m = new RegExp(`^${key}:[ \\t]*(?:[>|][+-]?[ \\t]*)?(.*(?:\\r?\\n[ \\t]+.*)*)`, "m").exec(block);
+    return m ? m[1].replace(/\s+/g, " ").trim().replace(/^(["'])(.*)\1$/, "$2") : "";
+  };
+  if (!get("description")) throw new Error("no description");
+  return { name: get("name"), description: get("description"), disable: get("disable-model-invocation") === "true" };
+}
 
 const ENTROPY_NAMES = new Set(["shape", "prove", "vet", "prune"]);
 const TRIGGER_HINTS = [
@@ -50,14 +62,8 @@ export function loadSkills(dirs) {
   for (const dir of dirs) {
     for (const file of findSkillFiles(dir)) {
       try {
-        const parsed = parseFrontmatter(readFileSync(file, "utf8"));
-        skills.push({
-          file,
-          dir,
-          name: parsed.data.name || basename(resolve(file, "..")),
-          description: parsed.data.description || "",
-          disable: parsed.data["disable-model-invocation"] === true,
-        });
+        const header = readHeader(readFileSync(file, "utf8"));
+        skills.push({ file, dir, ...header, name: header.name || basename(resolve(file, "..")) });
       } catch (err) {
         skills.push({
           file,
@@ -160,11 +166,15 @@ export function main(argv = process.argv.slice(2)) {
     return 2;
   }
   const report = scanOverlap(args.dirs);
+  const unread = report.skills.filter((s) => s.error);
+  const blind = unread.length > 0 || report.skills.length === 0;
   if (args.json) {
     console.log(JSON.stringify(report, null, 2));
   } else {
     console.log(`doctor: scanned ${report.skills.length} skill(s) in ${args.dirs.length} dir(s)`);
-    if (report.findings.length === 0) console.log("doctor: no overlap findings");
+    for (const s of unread) console.log(`- unread: ${s.file}: ${s.error}`);
+    if (blind) console.log("doctor: ERROR, some or all input could not be read, so this is not a clean result");
+    else if (report.findings.length === 0) console.log("doctor: no overlap findings");
     for (const f of report.findings) {
       console.log(`- ${f.kind}: ${f.detail}`);
       if (f.a) console.log(`    ${f.a}`);
@@ -173,8 +183,7 @@ export function main(argv = process.argv.slice(2)) {
     console.log("");
     for (const line of report.guidance) console.log(line);
   }
-  return 0;
+  return blind ? 2 : 0;
 }
 
-const isDirect = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isDirect) process.exit(main());
+if (isMain(import.meta.url)) process.exit(main());

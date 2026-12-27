@@ -4,8 +4,9 @@ Three tiers. Cheap tiers gate merges. Expensive tiers never pretend to prove qua
 
 ## T0 — static (`< 60s`, 0 model tokens)
 
-`node scripts/check-skills.mjs`, contract greps, denylist, link check, Jaccard
-`< 0.3`, negative controls, and Layer 0 fixtures. This is the merge gate.
+`node scripts/check-skills.mjs`: contract phrases, denylist, links, Jaccard `< 0.3`,
+canon holders and surface limits. Each folder in `bad-skills/` must fail for the reason in
+its `EXPECT_FAIL`. Together with `npm test` and the gate, this is the merge gate.
 
 ## T1 — non-regression smoke
 
@@ -31,5 +32,5 @@ arm. Two-sided detection of `0.90 -> 0.70` or `0.80 -> 0.70` needs about
 - Zero failures in `n = 3 / 5 / 10 / 20 / 30` still leave a one-sided 95% upper
   bound of `63.2% / 45.1% / 25.9% / 13.9% / 9.5%`.
 
-v0.9 ships T0 and the T1 templates. T2 is out of the merge path until a pilot
+v0.10 ships T0 and the T1 templates. T2 is out of the merge path until a pilot
 declares a claim that needs it.

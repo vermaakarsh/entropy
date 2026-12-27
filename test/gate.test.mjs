@@ -1,22 +1,19 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import {
-  detectPackageManager,
-  discover,
-  fingerprintFinding,
-  parseExamined,
-  safeRef,
-  sanitizedEnv,
-} from "../scripts/gate.mjs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
+import { detectPackageManager, discover, parseOutput, resolveBase } from "../scripts/gate.mjs";
+import { cleanEnv } from "../scripts/rules.mjs";
 import { copyFixture, git, initGit, REPO_ROOT, runNode, tmpDir, write } from "./helpers.mjs";
 
 describe("gate helpers", () => {
   it("rejects unsafe refs", () => {
-    assert.throws(() => safeRef("-evil"));
-    assert.throws(() => safeRef("foo;rm"));
-    assert.equal(safeRef("origin/main"), "origin/main");
+    const dir = copyFixture("green-node");
+    initGit(dir);
+    for (const ref of ["-evil", "--upload-pack=x", "foo;rm", "HEAD;touch pwned", ""]) {
+      assert.throws(() => resolveBase(dir, ref), /not a commit/, ref);
+    }
+    assert.match(resolveBase(dir, "HEAD").commit, /^[0-9a-f]{40}$/);
   });
 
   it("prefers packageManager over lockfiles", () => {
@@ -37,48 +34,43 @@ describe("gate helpers", () => {
   });
 
   it("treats zero node tests as ineffective", () => {
-    const parsed = parseExamined(
-      "node-test-tap",
-      { stdout: "# tests 0\n# skipped 0\n# todo 0\n", stderr: "" },
-      "/tmp",
-      {},
-    );
-    assert.equal(parsed.ineffective, true);
+    const parsed = parseOutput({ parser: "node-test" }, { stdout: "# tests 0\n# skipped 0\n# todo 0\n", stderr: "" }, "/tmp");
+    assert.equal(parsed.total - parsed.skipped, 0);
   });
 
   it("treats all-skipped node tests as ineffective", () => {
-    const parsed = parseExamined(
-      "node-test-tap",
-      { stdout: "# tests 2\n# skipped 2\n# todo 0\n", stderr: "" },
-      "/tmp",
-      {},
-    );
-    assert.equal(parsed.ineffective, true);
+    const parsed = parseOutput({ parser: "node-test" }, { stdout: "# tests 2\n# skipped 2\n# todo 0\n", stderr: "" }, "/tmp");
+    assert.equal(parsed.total - parsed.skipped, 0);
   });
 
   it("strips nested node:test context from child env", () => {
-    const env = sanitizedEnv({ NODE_TEST_CONTEXT: "child-v8", KEEP: "1" });
+    process.env.GIT_DIR = "/somewhere/else";
+    const env = cleanEnv({ KEEP: "1" });
+    delete process.env.GIT_DIR;
     assert.equal(env.NODE_TEST_CONTEXT, undefined);
+    assert.equal(env.GIT_DIR, undefined, "a git hook must not redirect our own git calls");
     assert.equal(env.KEEP, "1");
   });
 
-  it("fingerprints findings stably across line numbers", () => {
-    const a = fingerprintFinding({ check: "tsc", path: "a.ts", code: "E1", message: "error on line 12" });
-    const b = fingerprintFinding({ check: "tsc", path: "a.ts", code: "E1", message: "error on line 99" });
-    assert.equal(a, b);
-    const c = fingerprintFinding({
-      check: "node-test",
-      path: "",
-      code: "exit-1",
-      message: "location: '/tmp/fx-red-node-aaa/add.test.mjs:4:1'",
-    });
-    const d = fingerprintFinding({
-      check: "node-test",
-      path: "",
-      code: "exit-1",
-      message: "location: '/tmp/fx-red-node-bbb/add.test.mjs:4:1'",
-    });
-    assert.equal(c, d);
+  it("reads how much ran and how much was skipped from each tool's own output", () => {
+    const read = (parser, stdout) => {
+      const { total, skipped } = parseOutput({ parser }, { stdout, stderr: "" }, REPO_ROOT);
+      return [total, skipped];
+    };
+    assert.deepEqual(read("node-test", "ℹ tests 3\nℹ skipped 1\nℹ todo 0\n"), [3, 1]);
+    assert.deepEqual(read("node-test", "# tests 3\n# skipped 0\n# tests 1\n# skipped 1\n"), [4, 1], "every workspace counts");
+    // Node counts no suite that is skipped as a whole. Its two formats mark one differently.
+    assert.deepEqual(read("node-test", "ok 1 - a # SKIP why\nok 2 - suite # SKIP\nok 3 - says \\# SKIP\n# tests 2\n# skipped 1\n"), [3, 2]);
+    assert.deepEqual(read("node-test", "﹣ a (1ms) # why\n  ﹣ suite (1ms) # needs net\nok 1 - printed # SKIP\nℹ tests 2\nℹ skipped 1\n"), [3, 2]);
+    assert.deepEqual(read("node-test", "Test Suites: 9 passed, 9 total\nTests:       1 failed, 2 skipped, 3 passed, 6 total\n"), [6, 2]);
+    assert.deepEqual(read("node-test", "      Tests  1 failed | 4 passed | 1 skipped (6)\n"), [6, 1]);
+    assert.deepEqual(read("node-test", "  5 passing (3ms)\n  2 pending\n  1 failing\n"), [8, 2]);
+    assert.deepEqual(read("pytest", "1 failed, 4 passed, 2 skipped in 0.1s\n"), [7, 2]);
+    assert.deepEqual(read("pytest", "!!!!! Interrupted: 1 error during collection !!!!!\n1 error in 0.1s\n"), [1, 0], "said twice, counted once");
+    assert.deepEqual(read("pytest", "Results (0.05s):\n       5 passed\n"), [5, 0], "a plugin's own summary");
+    assert.deepEqual(read("unittest", "Ran 5 tests in 0.1s\n\nOK (skipped=2)\n"), [5, 2]);
+    assert.deepEqual(read("cargo-test", "running 3 tests\ntest result: ok. 2 passed; 0 failed; 1 ignored; 0 measured\nrunning 2 tests\n"), [5, 1]);
+    assert.deepEqual(read("go-test-json", '{"Action":"fail","Package":"p","Test":"T"}\n{"Action":"skip","Package":"p","Test":"U"}\n'), [2, 1]);
   });
 });
 
@@ -94,13 +86,15 @@ describe("gate init + run", () => {
     assert.equal(run.code, 0, run.stdout + run.stderr);
     const report = JSON.parse(run.stdout);
     assert.equal(report.verdict, "PASS");
-    assert.ok(report.checks[0].examined >= 1);
+    assert.ok(report.checks[0].total >= 1);
   });
 
-  it("fails a red node fixture", () => {
+  it("fails a red repo with nothing changed, since there is no older failure to excuse it", () => {
     const dir = copyFixture("red-node");
     initGit(dir);
     runNode([join(REPO_ROOT, "scripts/gate.mjs"), "init", "--cwd", dir]);
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-m", "gate"]);
     const run = runNode([join(REPO_ROOT, "scripts/gate.mjs"), "run", "--cwd", dir, "--json"]);
     assert.equal(run.code, 1, run.stdout + run.stderr);
     assert.equal(JSON.parse(run.stdout).verdict, "FAIL");
@@ -140,10 +134,7 @@ describe("gate init + run", () => {
     const weakened = {
       version: 1,
       min_count: 1,
-      timeouts: { default_ms: 1000 },
-      languages: ["node"],
-      checks: [],
-      diff_checks: { secrets: false, suppressions: false, max_lines_warn: 1000 },
+      checks: [{ id: "nothing", kind: "command", argv: ["true"], parser: "exit-code" }],
     };
     writeFileSync(join(dir, ".entropy/gate.json"), JSON.stringify(weakened, null, 2));
     const run = runNode([
@@ -153,12 +144,11 @@ describe("gate init + run", () => {
       dir,
       "--base",
       "HEAD",
-      "--no-baseline-run",
       "--json",
     ]);
     assert.equal(run.code, 0, run.stdout + run.stderr);
     const report = JSON.parse(run.stdout);
-    assert.ok(report.checks.length >= 1);
+    assert.deepEqual(report.checks.map((c) => c.id), ["test"]);
   });
 
   it("does not interpolate untrusted refs", () => {
@@ -188,7 +178,7 @@ describe("gate diff checks", () => {
     write(gen, "client.generated.ts", readFileSync(join(gen, "client.generated.ts"), "utf8") + "export const extra = 1;\n");
     const genRun = runNode([join(REPO_ROOT, "scripts/gate.mjs"), "run", "--cwd", gen, "--json"]);
     assert.equal(genRun.code, 0, genRun.stdout + genRun.stderr);
-    assert.equal(JSON.parse(genRun.stdout).warnings.length, 0);
+    assert.ok(!JSON.parse(genRun.stdout).warnings.some((w) => w.code === "max-lines"));
 
     const hand = copyFixture("handwritten-long");
     initGit(hand);
@@ -199,7 +189,7 @@ describe("gate diff checks", () => {
     const handRun = runNode([join(REPO_ROOT, "scripts/gate.mjs"), "run", "--cwd", hand, "--json"]);
     assert.equal(handRun.code, 0, handRun.stdout + handRun.stderr);
     const warnings = JSON.parse(handRun.stdout).warnings;
-    assert.ok(warnings.some((w) => w.path === "big.ts"));
+    assert.ok(warnings.some((w) => w.code === "max-lines" && w.path === "big.ts"));
   });
 
   it("fails on added secrets and suppressions", () => {
@@ -211,133 +201,73 @@ describe("gate diff checks", () => {
     write(
       dir,
       "app.ts",
-      'const api_key = "supersecretvalue";\n// @ts-ignore\nexport const n: any = 1;\n',
+      `const api_key = "${["q9Zt7", "Lm2Xr4"].join("")}";\n${["// @ts-", "ignore"].join("")}\n`,
     );
     const run = runNode([join(REPO_ROOT, "scripts/gate.mjs"), "run", "--cwd", dir, "--json"]);
     assert.equal(run.code, 1, run.stdout + run.stderr);
     const findings = JSON.parse(run.stdout).findings;
-    assert.ok(findings.some((f) => f.check === "diff-secrets"));
-    assert.ok(findings.some((f) => f.check === "diff-suppressions"));
+    assert.ok(findings.some((f) => f.rule === "assigned-secret"));
+    assert.ok(findings.some((f) => f.rule === "js-lint-off"));
   });
 });
 
-describe("gate timeout and fingerprint", () => {
-  it("classifies unbaselined timeout as ERROR and baselined timeout as TIMEOUT_FAIL", () => {
-    const dir = copyFixture("timeout");
-    write(
-      dir,
-      ".entropy/gate.json",
-      JSON.stringify(
-        {
-          version: 1,
-          min_count: 1,
-          timeouts: { default_ms: 400 },
-          languages: ["node"],
-          generated_allowlist: [],
-          lockfile_allowlist: [],
-          checks: [
-            {
-              id: "hang",
-              kind: "test",
-              argv: ["node", "hang.mjs"],
-              parser: "always-one",
-              timeout_ms: 400,
-              required: true,
-            },
-          ],
-          diff_checks: { secrets: false, suppressions: false, max_lines_warn: 1000 },
-        },
-        null,
-        2,
-      ),
-    );
+describe("gate timeout", () => {
+  it("is an error on its own, and a failure when the base finished in time", () => {
+    const dir = tmpDir("slow-");
+    const config = { version: 1, min_count: 1, checks: [{ id: "slow", kind: "command", argv: ["node", "slow.mjs"], parser: "exit-code", timeout_ms: 1500 }] };
+    write(dir, ".entropy/gate.json", JSON.stringify(config));
+    write(dir, "slow.mjs", "process.exit(0);\n");
     initGit(dir);
-    const bare = runNode([join(REPO_ROOT, "scripts/gate.mjs"), "run", "--cwd", dir, "--json"]);
-    assert.equal(bare.code, 2, bare.stdout + bare.stderr);
-    assert.equal(JSON.parse(bare.stdout).reason, "timeout");
-
-    const baselinePath = join(dir, "baseline.json");
-    writeFileSync(
-      baselinePath,
-      JSON.stringify({ findings: [], checks: { hang: { status: "PASS", examined: 1 } } }),
-    );
-    const timed = runNode([
-      join(REPO_ROOT, "scripts/gate.mjs"),
-      "run",
-      "--cwd",
-      dir,
-      "--baseline",
-      baselinePath,
-      "--json",
-    ]);
-    assert.equal(timed.code, 1, timed.stdout + timed.stderr);
-    assert.equal(JSON.parse(timed.stdout).verdict, "TIMEOUT_FAIL");
-  });
-
-  it("does not deadlock a legacy red repo when fingerprints match", () => {
-    const dir = copyFixture("red-node");
-    initGit(dir);
-    runNode([join(REPO_ROOT, "scripts/gate.mjs"), "init", "--cwd", dir]);
-    git(dir, ["add", "-A"]);
-    git(dir, ["commit", "-m", "gate"]);
-    const first = runNode([join(REPO_ROOT, "scripts/gate.mjs"), "run", "--cwd", dir, "--json"]);
-    assert.equal(first.code, 1);
-    const report = JSON.parse(first.stdout);
-    const baselinePath = join(dir, "baseline.json");
-    writeFileSync(
-      baselinePath,
-      JSON.stringify({
-        findings: report.findings,
-        checks: Object.fromEntries(report.checks.map((c) => [c.id, { status: c.status, examined: c.examined }])),
-      }),
-    );
-    write(dir, "README.md", "docs only\n");
-    const second = runNode([
-      join(REPO_ROOT, "scripts/gate.mjs"),
-      "run",
-      "--cwd",
-      dir,
-      "--baseline",
-      baselinePath,
-      "--json",
-    ]);
-    assert.equal(second.code, 0, second.stdout + second.stderr);
-  });
-
-  it("returns BASE_RED when base fails and no fingerprint baseline is available", () => {
-    const dir = copyFixture("red-node");
-    initGit(dir);
-    runNode([join(REPO_ROOT, "scripts/gate.mjs"), "init", "--cwd", dir]);
-    git(dir, ["add", "-A"]);
-    git(dir, ["commit", "-m", "gate"]);
-    const run = runNode([
-      join(REPO_ROOT, "scripts/gate.mjs"),
-      "run",
-      "--cwd",
-      dir,
-      "--base",
-      "HEAD",
-      "--no-baseline-run",
-      "--json",
-    ]);
-    assert.equal(run.code, 3, run.stdout + run.stderr);
+    git(dir, ["branch", "-M", "main"]);
+    git(dir, ["switch", "-c", "work"]);
+    // The child inherits our pipes, so the gate would hang if it killed only the parent.
+    write(dir, "slow.mjs", 'import { spawn } from "node:child_process";\nspawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit" });\nsetInterval(() => {}, 1000);\n');
+    git(dir, ["commit", "-am", "hang"]);
+    const against = (base) => {
+      const run = runNode([join(REPO_ROOT, "scripts/gate.mjs"), "run", "--cwd", dir, "--base", base, "--json"]);
+      return { code: run.code, reason: JSON.parse(run.stdout).reason };
+    };
+    assert.deepEqual(against("HEAD"), { code: 2, reason: "timeout" });
+    assert.deepEqual(against("main"), { code: 1, reason: "timeout_fail" });
   });
 });
 
 describe("gate discovery languages", () => {
+  it("picks tools from the repo's own configuration, never from the machine's PATH", () => {
+    const bin = tmpDir("fake-bin-");
+    for (const tool of ["ruff", "mypy", "pytest"]) {
+      write(bin, tool, "#!/bin/sh\nexit 1\n");
+      chmodSync(join(bin, tool), 0o755);
+    }
+    const before = process.env.PATH;
+    process.env.PATH = `${bin}${delimiter}${before}`;
+    try {
+      const bare = discover(copyFixture("green-python")).checks.map((c) => c.id);
+      assert.deepEqual(bare, ["unittest"]);
+
+      const configured = copyFixture("green-python");
+      write(configured, "pyproject.toml", "[tool.ruff]\n[tool.mypy]\n[tool.pytest.ini_options]\n");
+      assert.deepEqual(discover(configured).checks.map((c) => c.id), ["pytest", "ruff", "mypy"]);
+
+      const declared = copyFixture("green-python");
+      write(declared, "requirements-dev.txt", "pytest==9.2.0\n");
+      assert.deepEqual(discover(declared).checks.map((c) => c.id), ["pytest"]);
+    } finally {
+      process.env.PATH = before;
+    }
+  });
+
   it("discovers go vendor flag, gofmt, and rust checks", () => {
     const go = copyFixture("green-go");
     write(go, "vendor/modules.txt", "# vendor\n");
     const goCfg = discover(go);
-    assert.ok(goCfg.languages.includes("go"));
     const test = goCfg.checks.find((c) => c.id === "go-test");
     assert.ok(test.argv.includes("-mod=vendor"));
     assert.ok(goCfg.checks.some((c) => c.id === "gofmt"));
 
     const rust = copyFixture("green-rust");
     const rustCfg = discover(rust);
-    assert.ok(rustCfg.checks.some((c) => c.id === "clippy" && c.diff_scoped));
-    assert.ok(rustCfg.checks.some((c) => c.id === "rustfmt" && c.baseline));
+    assert.deepEqual(rustCfg.checks.map((c) => c.id), ["cargo-test", "clippy", "rustfmt"]);
   });
 
   it("runs green python and go fixtures", () => {

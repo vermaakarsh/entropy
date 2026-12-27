@@ -27,6 +27,19 @@ describe("doctor", () => {
     assert.ok(Array.isArray(json.guidance));
   });
 
+  it("reads ordinary multi-line YAML, and never calls unread input clean", () => {
+    const dir = tmpDir("doc-");
+    mkdirSync(join(dir, "folded"), { recursive: true });
+    writeFileSync(join(dir, "folded", "SKILL.md"), "---\nname: folded\ndescription: >-\n  Review a pull request\n  before merge.\ntags: [a]\n---\n\n# X\n");
+    assert.ok(scanOverlap([dir]).findings.some((f) => f.owned === "vet"));
+    const doctor = (path) => runNode([join(REPO_ROOT, "scripts/doctor.mjs"), "--dirs", path]);
+    assert.equal(doctor(dir).code, 0);
+    mkdirSync(join(dir, "broken"));
+    writeFileSync(join(dir, "broken", "SKILL.md"), "no header\n");
+    assert.equal(doctor(dir).code, 2);
+    assert.equal(doctor(join(dir, "no-such-folder")).code, 2);
+  });
+
   it("requires --dirs", () => {
     const run = runNode([join(REPO_ROOT, "scripts/doctor.mjs")]);
     assert.equal(run.code, 2);

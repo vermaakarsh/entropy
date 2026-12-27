@@ -1,7 +1,7 @@
 {
   "name": "entropy",
-  "version": "0.9.0",
-  "description": "Portable software-engineering skills: shape, prove, vet, and prune. Zero vendor coupling.",
+  "version": "0.10.0",
+  "description": "Shape, prove, vet and prune: four engineering skills held by plain programs that need no model.",
   "license": "MIT",
   "keywords": [
     "engineering",

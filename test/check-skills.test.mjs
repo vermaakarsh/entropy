@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  checkHeldBy,
   checkSkillTree,
   classifyPath,
   jaccard,
@@ -39,12 +40,25 @@ describe("entropy skill tree", () => {
   });
 });
 
+describe("canon", () => {
+  const scripts = ["gate.mjs", "review.mjs", "climb.mjs"];
+  const problems = (line) => checkHeldBy(line, REPO_ROOT, scripts);
+  it("makes every rule name something that exists, or admit it is judgement", () => {
+    assert.deepEqual(problems("1. A rule. Held by: `gate.mjs`, `round_limit`"), []);
+    assert.deepEqual(problems("1. A rule. Held by: judgement"), []);
+    assert.match(problems("1. A rule nobody holds.").join(), /does not say/);
+    assert.match(problems("1. A rule. Held by: hope").join(), /does not say/);
+    assert.match(problems("1. A rule. Held by: `no-such-check`").join(), /no script has/);
+  });
+});
+
 describe("classifier", () => {
   it("classifies D M B G and fails closed", () => {
     assert.equal(classifyPath("README.md"), "D");
-    assert.equal(classifyPath(".out-of-scope/climb-as-skill.md"), "D");
     assert.equal(classifyPath("LICENSE"), "M");
-    assert.equal(classifyPath(".claude-plugin/plugin.json"), "M");
+    for (const path of ["AGENTS.md", "CLAUDE.md", ".out-of-scope/climb-as-skill.md", ".claude-plugin/plugin.json", "docs/new.md"]) {
+      assert.equal(classifyPath(path), "G", `${path} steers agents or records a decision`);
+    }
     assert.equal(classifyPath("skills/vet/SKILL.md"), "B");
     assert.equal(classifyPath("skills/vet/references/pr-body.md"), "B");
     assert.equal(classifyPath("scripts/gate.mjs"), "G");
@@ -98,7 +112,7 @@ describe("negative controls", () => {
     assert.equal(sonnet.expect, "pass");
     assert.equal(sonnet.passed, true, sonnet.failures.join("\n"));
     for (const row of report.results.filter((r) => r.name !== "sonnet-prose")) {
-      assert.equal(row.passed, false, `${row.name} unexpectedly passed`);
+      assert.equal(row.ok, true, `${row.name} did not fail for its planted reason: ${row.failures.join("; ")}`);
     }
   });
 });
