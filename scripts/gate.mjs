@@ -56,6 +56,7 @@ export function validateConfig(config) {
     ids.add(check.id);
     known(check, CHECK_KEYS, ` in check "${check.id}"`);
     if (!isArgv(check.argv)) fail(`check "${check.id}" needs argv as a list of strings`);
+    if (check.kind !== "test" && check.kind !== "command") fail(`check "${check.id}" needs a kind, "test" or "command"`);
     if (!PARSERS.has(check.parser)) fail(`check "${check.id}" has an unknown parser "${check.parser}"`);
   }
   for (const key of ["setup", "advisor"]) if (config[key] !== undefined && !isArgv(config[key])) fail(`${key} must be a list of strings`);
@@ -207,11 +208,13 @@ export function parseOutput(check, ran, root) {
     case "node-test-loose":
       return countNode(text);
     case "pytest": {
-      const skipped = first(text, /(\d+) skipped/);
-      return { total: first(text, /(\d+) passed/) + first(text, /(\d+) failed/) + first(text, /(\d+) errors?\b/) + skipped, skipped };
+      // One summary for each run, as in `pytest unit && pytest integration`.
+      const ends = text.match(/^.*\b\d+ [a-z]+(?: [a-z]+)? in [\d.]+s\b.*$/gm) || [text];
+      const [passed, failed, errors, skipped] = [/(\d+) passed/, /(\d+) failed/, /(\d+) errors?\b/, /(\d+) skipped/].map((re) => ends.reduce((n, end) => n + first(end, re), 0));
+      return { total: passed + failed + errors + skipped, skipped };
     }
     case "unittest":
-      return { total: first(text, /Ran (\d+) tests?/), skipped: first(text, /skipped=(\d+)/) };
+      return { total: sum(text, /Ran (\d+) tests?/g), skipped: sum(text, /skipped=(\d+)/g) };
     case "go-test-json": {
       const seen = { pass: 0, fail: 0, skip: 0 };
       for (const line of ran.stdout.split("\n")) {
@@ -237,7 +240,7 @@ export function parseOutput(check, ran, root) {
 async function runCheck(check, config, cwd, env) {
   const started = Date.now();
   const ran = await runArgv(check.argv, { cwd, env, timeoutMs: check.timeout_ms || config.timeouts?.default_ms });
-  const result = { id: check.id, kind: check.kind || "command", argv: check.argv, duration_ms: Date.now() - started };
+  const result = { id: check.id, kind: check.kind, argv: check.argv, duration_ms: Date.now() - started };
   const tail = () => `${ran.stdout}\n${ran.stderr}`.trim().split("\n").slice(-6).join("\n");
   const none = { total: 0, skipped: 0 };
   if (ran.timedOut) return { ...result, ...none, status: "TIMEOUT", reason: "timeout", tail: tail() };
@@ -440,7 +443,7 @@ function matchClone(root, dir, commit) {
   for (const key of ["core.sparseCheckout", "core.sparseCheckoutCone"]) git(dir, ["config", key, tryGit(root, ["config", key]) || "false"]);
 }
 
-/** The submodules in the index of `root`. A branch may move one, but git keeps its name. */
+/** The submodules in the index of `root`. When one moves, git keeps its name. */
 function submodules(root) {
   const paths = tryGit(root, ["config", "--blob", ":.gitmodules", "-z", "--get-regexp", "^submodule\\..*\\.path$"]) || "";
   const names = new Map(paths.split("\0").map((entry) => entry.split("\n")).map(([key, path]) => [path, key.slice("submodule.".length, -".path".length)]));
@@ -449,7 +452,7 @@ function submodules(root) {
 
 /**
  * Put `commit` of the repository at `root` into `dir`, with its packages and the submodules in use
- * there. Returns the submodules it had to leave out, because this branch removed them.
+ * there. Returns the submodules it had to leave out: removed or replaced since, or not fetched.
  */
 function fillCopy(root, dir, commit, options) {
   mkdirSync(dir, { recursive: true });
@@ -466,31 +469,38 @@ function fillCopy(root, dir, commit, options) {
   git(dir, ["reset", "-q", "--hard"]);
   clonePackages(root, dir, options);
   const here = submodules(root);
-  const removed = [];
+  const lacking = [];
   for (const { id, path, name } of submodules(dir)) {
-    const now = here.find((s) => s.name === name)?.path;
-    if (now === undefined) removed.push(path);
+    // Git keeps the name of one that moves. If the name is gone, look where it was.
+    const at = here.find((s) => s.name === name)?.path ?? path;
+    const own = join(root, at);
+    const out = existsSync(join(own, ".git"));
     // One that is not checked out has no files on either side.
-    if (now === undefined || !existsSync(join(root, now, ".git"))) continue;
-    const own = join(root, now);
-    if (tryGit(own, ["cat-file", "-e", `${id}^{commit}`]) === null) throw bad("base_not_measured", `the submodule ${now} lacks commit ${id.slice(0, 7)}, which the copy needs; run: git -C ${now} fetch`);
-    removed.push(...fillCopy(own, join(dir, path), id, options).map((p) => join(path, p)));
+    if (!out && here.some((s) => s.path === at)) continue;
+    if (out && tryGit(own, ["cat-file", "-e", `${id}^{commit}`]) !== null) lacking.push(...fillCopy(own, join(dir, path), id, options));
+    else lacking.push(relative(options.box, join(dir, path)) + (out ? ` (if it was not replaced, run: git -C "${relative(options.top, own)}" fetch origin ${id})` : ""));
   }
-  return removed;
+  return lacking;
 }
 
 /**
  * Run `body` in a private copy of `commit`. The copy only reads the user's object store:
  * it is no worktree, so nothing here can touch their index, branches or worktree list.
+ * A copy that lacks a submodule is refused, unless `partial` is there to say so.
  */
-export async function withCopy(top, commit, { setup, commands = [] }, body) {
+export async function withCopy(top, commit, { setup, commands = [], partial }, body) {
   armSignals();
   const root = realpathSync(top);
   const box = realpathSync(mkdtempSync(join(tmpdir(), "entropy-copy-")));
   live.copies.add(box);
   const dir = join(box, basename(box)); // Some tools take the folder's name for the project's, so each copy has its own.
   try {
-    const removed = fillCopy(root, dir, commit, { top: root, setup });
+    const lacking = fillCopy(root, dir, commit, { top: root, box: dir, setup });
+    if (lacking.length) {
+      const what = `the copy of ${commit.slice(0, 7)} lacks the submodule ${lacking.join(" and ")}`;
+      if (!partial) throw bad("base_not_measured", what);
+      partial(what);
+    }
     const roots = [...new Set([root, top])];
     let env = copyEnv(roots, dir, setup);
     if (setup) {
@@ -505,7 +515,7 @@ export async function withCopy(top, commit, { setup, commands = [] }, body) {
       if (existsSync(join(home, "bin/python"))) env = activate(home, env);
     }
     refuseEditablePython(roots, dir, commands, env);
-    return await body(dir, env, removed);
+    return await body(dir, env);
   } finally {
     rmSync(box, { recursive: true, force: true, maxRetries: 3 });
     live.copies.delete(box);
@@ -568,17 +578,20 @@ async function proveFixes({ cwd, base, config, commits, warnings }) {
  */
 async function compareWithBase({ cwd, base, config, head, commits, out }) {
   const need = head.filter((r) => r.status === "FAIL" || r.status === "TIMEOUT" || (r.kind === "test" && r.total !== null));
-  if (!need.length) return;
   const warn = (code, message) => out.warnings.push({ code, message });
+  for (const r of head.filter((r) => r.kind === "test" && (r.total === null || r.estimated))) {
+    warn("tests-not-counted", `the gate cannot count the tests in "${r.id}" (parser "${config.checks.find((c) => c.id === r.id).parser}"), so check yourself that none was dropped or skipped`);
+  }
+  if (!need.length) return;
   const removed = commits.map((c) => /^Tests-Removed:[ \t]*(\S.*)$/im.exec(c.body)?.[1]).find(Boolean);
-  await withCopy(cwd, base.commit, copyOptions(config), async (dir, env, submodulesGone) => {
-    if (submodulesGone.length) warn("submodule-removed", `this branch removes ${submodulesGone.join(", ")}, so any tests in there were not compared; ask what happened to them`);
+  const partial = (what) => warn("submodule-missing", `${what}, so tests that need it were not compared; ask what happened to them`);
+  await withCopy(cwd, base.commit, { ...copyOptions(config), partial }, async (dir, env) => {
     for (const r of need) {
       const b = await runCheck(config.checks.find((c) => c.id === r.id), config, dir, env);
       r.base = { status: b.status, total: b.total, skipped: b.skipped, says: b.says };
       if (r.status === "TIMEOUT" && b.status === "PASS") Object.assign(r, { status: "FAIL", reason: "timeout_fail", tail: `${r.id} finished on the base and now runs out of time` });
       if (b.status === "ERROR" && r.status === "FAIL") warn("base-not-measured", `nothing shows whether ${r.id} was red before this change: ${b.reason}`);
-      if (r.kind !== "test" || !r.total) continue;
+      if (r.kind !== "test" || (!r.total && r.status !== "PASS")) continue;
       if (b.status !== "PASS" && r.status !== "FAIL") warn("base-not-measured", `${r.id} does not pass in a clean copy of the base (${b.says || b.reason}), so check yourself that no test was dropped or skipped`);
       const message = `${r.id} ran ${count(r)} tests and skipped ${r.skipped}, the base ran ${count(b)} and skipped ${b.skipped}`;
       if (count(b) <= count(r)) {

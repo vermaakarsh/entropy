@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { git, REPO_ROOT, runNode, tmpDir, write } from "./helpers.mjs";
 
@@ -263,7 +263,19 @@ describe("each side runs its own code", () => {
     assert.match(climb(dir, { id: "x2" }).reasons.join(), /ENOENT/);
     const bare = repo({ "status.txt": "one\n" });
     renameSync(join(bare, ".git"), join(dir, "lib/.git"));
-    assert.match(runNode([GATE, "run", "--cwd", dir]).stdout, /WARN \[base-not-measured\] the submodule lib lacks commit.*fetch/);
+    assert.match(runNode([GATE, "run", "--cwd", dir]).stdout, /WARN \[submodule-missing\].*\blib \(.*git -C "lib" fetch origin [0-9a-f]{40}\)/);
+    // Without its files, neither a number nor a failing test proves anything.
+    git(join(dir, "lib"), ["reset", "-q", "--hard"]);
+    save(dir, "Take another lib");
+    assert.match(climb(dir, { id: "x3" }).reasons.join(), /lacks the submodule lib/);
+    git(dir, ["rm", "-q", "-f", "--cached", "lib"]);
+    renameSync(join(dir, "lib"), join(tmpDir("gone-"), "lib"));
+    write(dir, "lib/status.txt", "own\n");
+    write(dir, "lib/inner/deep.txt", "own\n");
+    write(dir, "own.mjs", "export const own = 1;\n");
+    write(dir, "a.test.mjs", test('it("b", () => {});\nit("c", () => {});\n'));
+    save(dir, "fix: keep our own copy of lib");
+    assert.match(runNode([GATE, "run", "--cwd", dir]).stdout, /WARN \[fix-proof-unclear\].*lacks the submodule lib/);
   });
 
   it("follows a submodule that the branch moved, and says so when the branch removed it", () => {
@@ -289,8 +301,34 @@ describe("each side runs its own code", () => {
     git(dir, ["rm", "-q", "kept"]);
     save(dir, "Remove lib");
     const removed = runNode([GATE, "run", "--cwd", dir]).stdout;
-    assert.match(removed, /WARN \[submodule-removed\].*\blib\b/);
+    assert.match(removed, /WARN \[submodule-missing\].*\blib\b/);
     assert.match(removed, /tests-dropped.*ran 1 tests.*the base ran 2/, "the rest is still compared");
+  });
+
+  it("knows a submodule that only got another name, and one that was replaced", () => {
+    const [lib, unlike] = [repo({ "deep.test.mjs": passing }), repo({ "deep.test.mjs": passing, "unlike.txt": "x\n" })];
+    const all = config({ checks: [{ id: "test", kind: "test", argv: ["node", "--test", "--test-reporter=tap"], parser: "node-test" }] });
+    const dir = repo({ "a.test.mjs": passing, "b.test.mjs": passing, ".entropy/gate.json": all });
+    const add = (from, ...more) => git(dir, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", ...more, from, "lib"]);
+    git(dir, ["switch", "-q", "main"]);
+    add(lib);
+    save(dir, "Use lib");
+    git(dir, ["switch", "-q", "-C", "try"]);
+    git(dir, ["rm", "-q", "b.test.mjs"]);
+    git(dir, ["config", "-f", ".gitmodules", "--rename-section", "submodule.lib", "submodule.better"]);
+    save(dir, "Rename lib and lose a test");
+    const renamed = runNode([GATE, "run", "--cwd", dir]).stdout;
+    assert.match(renamed, /tests-dropped.*ran 2 tests.*the base ran 3/, renamed);
+    assert.doesNotMatch(renamed, /submodule-missing/);
+    for (const name of ["unlike", "lib"]) {
+      git(dir, ["rm", "-q", "lib"]);
+      rmSync(join(dir, ".git/modules/lib"), { recursive: true, force: true }); // As git asks, before a name is used again.
+      add(unlike, "--name", name);
+      save(dir, "Put another in its place");
+      const replaced = runNode([GATE, "run", "--cwd", dir]).stdout;
+      assert.match(replaced, /WARN \[submodule-missing\].*\blib\b/, replaced);
+      assert.match(replaced, /2 ran, 0 skipped, base ran 2/, "the rest is still compared");
+    }
   });
 
   it("follows a workspace link to the copy's own package", () => {

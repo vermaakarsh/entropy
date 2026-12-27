@@ -263,6 +263,17 @@ describe("fewer tests is not green", () => {
     assert.equal(s.report.checks[0].skipped, 5);
   });
 
+  it("fails when every test goes, also where an empty suite is allowed", () => {
+    const dir = repo({ "a.test.mjs": testFile(six) }, { init: false });
+    const check = { id: "test", kind: "test", min_count: 0, argv: ["node", "-e", 'require("fs").existsSync("a.test.mjs") && console.log("# tests 6")'], parser: "node-test" };
+    write(dir, ".entropy/gate.json", JSON.stringify({ version: 1, checks: [check] }));
+    commit(dir, "Allow none");
+    git(dir, ["branch", "-f", "main"]);
+    git(dir, ["rm", "-q", "a.test.mjs"]);
+    const r = gate(dir);
+    assert.deepEqual([r.code, r.report.findings.map((f) => f.rule)], [1, ["tests-dropped"]], r.text);
+  });
+
   it("allows a drop that a commit explains", () => {
     const dir = repo({ "a.test.mjs": testFile(six) });
     write(dir, "a.test.mjs", testFile(six.slice(0, 5)));
@@ -283,6 +294,20 @@ describe("fewer tests is not green", () => {
     const r = gate(dir);
     assert.equal(r.code, 0, r.text);
     assert.match(r.report.warnings.find((w) => w.code === "tests-dropped").message, /reason given: slow$/);
+  });
+
+  it("says so when it cannot count the tests, and asks nothing of a check that is not a test", () => {
+    const dir = repo({ "a.test.mjs": testFile(six) }, { init: false });
+    const uncounted = (kind) => ({ id: kind, kind, argv: ["node", "--test", "--test-reporter=dot", "a.test.mjs"], parser: "exit-code" });
+    write(dir, ".entropy/gate.json", JSON.stringify({ version: 1, checks: [uncounted("test"), uncounted("command")] }));
+    commit(dir, "Count nothing");
+    git(dir, ["branch", "-f", "main"]);
+    write(dir, "a.test.mjs", testFile(six.slice(0, 1)));
+    const r = gate(dir);
+    assert.equal(r.code, 0, r.text);
+    const said = r.report.warnings.filter((w) => w.code === "tests-not-counted").map((w) => w.message);
+    assert.equal(said.length, 1, r.text);
+    assert.match(said[0], /in "test" \(parser "exit-code"\).*dropped or skipped/);
   });
 
   it("warns when more is skipped than on the base, however the skip is written, and not when a condition lets the test run", () => {
@@ -403,6 +428,13 @@ describe("the exit code and the verdict agree", () => {
     const run = runNode([GATE, "run", "--cwd", dir]);
     assert.equal(run.code, 2);
     assert.match(run.stdout + run.stderr, /min_cuont/);
+    // Without a kind, nothing would say that its tests are never compared.
+    for (const kind of [undefined, "tests"]) {
+      write(dir, ".entropy/gate.json", JSON.stringify({ version: 1, checks: [{ id: "t", kind, argv: ["true"], parser: "exit-code" }] }));
+      const unkind = runNode([GATE, "run", "--cwd", dir]);
+      assert.equal(unkind.code, 2, unkind.stdout);
+      assert.match(unkind.stdout + unkind.stderr, /"t" needs a kind, "test" or "command"/);
+    }
   });
 });
 

@@ -73,7 +73,9 @@ What `gate.mjs run` holds, with no setting to turn it off:
   (`blue-orange-77`), and 1 in 10 random values of 8 small letters.
 - Fewer tests running than on the base fails, skipped ones included, unless a commit says
   `Tests-Removed: <reason>`. Then it warns, with the numbers of each suite. It also warns when more
-  tests are skipped than on the base, in whatever way the skip is written.
+  tests are skipped than on the base, in whatever way the skip is written. If it cannot count the tests,
+  as with the parsers `exit-code` and `file-count`, it says so. Give each runner a check of its own: a
+  check is counted by one parser. Node counts a test file with no test in it as one test.
 - A red check never passes, not even when the base is red too: no program can be sure which failure
   is the old one. Skip each old failure with a `reason: <why>` on its line, and add that commit line.
   The suite is then green, and a new failure shows.
@@ -89,8 +91,8 @@ What `gate.mjs run` holds, with no setting to turn it off:
   command that writes to a fixed place, such as a database or a global install (`npm -g`,
   `go install`), still does.
 - The copy lacks what git ignores, such as generated files. If that makes it red, the output shows
-  its error, and `setup` can make what is missing. If the branch removes a submodule, the gate
-  cannot compare the tests in it, and warns.
+  its error, and `setup` can make what is missing. If the branch removes or replaces a submodule,
+  the gate compares the rest, and warns.
 - If it could not look, the answer is an error, not a pass.
 
 Your own rules go in `gate.json` under `rules`, each with a `bad` and a `good` example. The gate
