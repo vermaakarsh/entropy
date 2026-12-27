@@ -40,6 +40,9 @@ jobs:
         env:
           TARGET: ${{ github.base_ref || 'main' }}
         run: node scripts/gate.mjs run --base "origin/$TARGET"
+      # Both gates run the checks that the target branch names, which may leave out tests added here.
+      - name: Run every test of this branch
+        run: node --test test/*.test.mjs
 
   skills:
     runs-on: ubuntu-latest
