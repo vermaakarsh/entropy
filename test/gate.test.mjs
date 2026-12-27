@@ -66,12 +66,9 @@ describe("gate helpers", () => {
     assert.deepEqual(read("node-test", "      Tests  1 failed | 4 passed | 1 skipped (6)\n"), [6, 1]);
     assert.deepEqual(read("node-test", "  5 passing (3ms)\n  2 pending\n  1 failing\n"), [8, 2]);
     assert.deepEqual(read("pytest", "1 failed, 4 passed, 2 skipped in 0.1s\n"), [7, 2]);
-    assert.deepEqual(read("pytest", "2 passed in 0.1s\n===== 3 passed, 1 skipped, 1 warning in 0.20s =====\n"), [6, 1], "both runs of one command");
-    assert.deepEqual(read("pytest", "2 passed in 0.1s\n4 passed, 3 subtests passed in 0.20s\n"), [6, 0], "subtests are part of a test");
     assert.deepEqual(read("pytest", "!!!!! Interrupted: 1 error during collection !!!!!\n1 error in 0.1s\n"), [1, 0], "said twice, counted once");
     assert.deepEqual(read("pytest", "Results (0.05s):\n       5 passed\n"), [5, 0], "a plugin's own summary");
     assert.deepEqual(read("unittest", "Ran 5 tests in 0.1s\n\nOK (skipped=2)\n"), [5, 2]);
-    assert.deepEqual(read("unittest", "Ran 5 tests in 0.1s\n\nOK (skipped=2)\nRan 1 test in 0.1s\n\nOK (skipped=1)\n"), [6, 3]);
     assert.deepEqual(read("cargo-test", "running 3 tests\ntest result: ok. 2 passed; 0 failed; 1 ignored; 0 measured\nrunning 2 tests\n"), [5, 1]);
     assert.deepEqual(read("go-test-json", '{"Action":"fail","Package":"p","Test":"T"}\n{"Action":"skip","Package":"p","Test":"U"}\n'), [2, 1]);
   });

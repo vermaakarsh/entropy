@@ -74,8 +74,9 @@ What `gate.mjs run` holds, with no setting to turn it off:
 - Fewer tests running than on the base fails, skipped ones included, unless a commit says
   `Tests-Removed: <reason>`. Then it warns, with the numbers of each suite. It also warns when more
   tests are skipped than on the base, in whatever way the skip is written. If it cannot count the tests,
-  as with the parsers `exit-code` and `file-count`, it says so. Give each runner a check of its own: a
-  check is counted by one parser. Node counts a test file with no test in it as one test.
+  as with the parsers `exit-code` and `file-count`, it says so. Give each run of a test tool a check of
+  its own: of `pytest a && pytest b` only the first is counted, and of two different tools only one.
+  Node counts a test file with no test in it as one test.
 - A red check never passes, not even when the base is red too: no program can be sure which failure
   is the old one. Skip each old failure with a `reason: <why>` on its line, and add that commit line.
   The suite is then green, and a new failure shows.

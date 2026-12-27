@@ -208,13 +208,11 @@ export function parseOutput(check, ran, root) {
     case "node-test-loose":
       return countNode(text);
     case "pytest": {
-      // One summary for each run, as in `pytest unit && pytest integration`.
-      const ends = text.match(/^.*\b\d+ [a-z]+(?: [a-z]+)? in [\d.]+s\b.*$/gm) || [text];
-      const [passed, failed, errors, skipped] = [/(\d+) passed/, /(\d+) failed/, /(\d+) errors?\b/, /(\d+) skipped/].map((re) => ends.reduce((n, end) => n + first(end, re), 0));
-      return { total: passed + failed + errors + skipped, skipped };
+      const skipped = first(text, /(\d+) skipped/);
+      return { total: first(text, /(\d+) passed/) + first(text, /(\d+) failed/) + first(text, /(\d+) errors?\b/) + skipped, skipped };
     }
     case "unittest":
-      return { total: sum(text, /Ran (\d+) tests?/g), skipped: sum(text, /skipped=(\d+)/g) };
+      return { total: first(text, /Ran (\d+) tests?/), skipped: first(text, /skipped=(\d+)/) };
     case "go-test-json": {
       const seen = { pass: 0, fail: 0, skip: 0 };
       for (const line of ran.stdout.split("\n")) {
