@@ -30,6 +30,7 @@ export const bad = (code, message) => Object.assign(new Error(message), { code }
 
 const CONFIG_KEYS = new Set(["version", "min_count", "timeouts", "checks", "rules", "known_safe", "setup", "advisor"]);
 const CHECK_KEYS = new Set(["id", "kind", "argv", "parser", "timeout_ms", "min_count", "count_glob"]);
+const KINDS = new Set(["test", "command", "lint", "typecheck", "format"]); // The last three are what v0.9 wrote for a command.
 const RETIRED = new Set(["languages", "generated_allowlist", "lockfile_allowlist", "diff_checks", "required", "baseline", "diff_scoped"]);
 const PARSERS = new Set(["node-test", "node-test-tap", "node-test-loose", "pytest", "unittest", "go-test-json", "cargo-test", "gofmt", "clippy-json", "file-count", "exit-code"]);
 
@@ -56,7 +57,7 @@ export function validateConfig(config) {
     ids.add(check.id);
     known(check, CHECK_KEYS, ` in check "${check.id}"`);
     if (!isArgv(check.argv)) fail(`check "${check.id}" needs argv as a list of strings`);
-    if (check.kind !== "test" && check.kind !== "command") fail(`check "${check.id}" needs a kind, "test" or "command"`);
+    if (!KINDS.has(check.kind)) fail(`check "${check.id}" has ${check.kind ? `the unknown kind "${check.kind}"` : "no kind"}; use "test" or "command"`);
     if (!PARSERS.has(check.parser)) fail(`check "${check.id}" has an unknown parser "${check.parser}"`);
   }
   for (const key of ["setup", "advisor"]) if (config[key] !== undefined && !isArgv(config[key])) fail(`${key} must be a list of strings`);

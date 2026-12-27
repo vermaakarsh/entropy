@@ -433,8 +433,12 @@ describe("the exit code and the verdict agree", () => {
       write(dir, ".entropy/gate.json", JSON.stringify({ version: 1, checks: [{ id: "t", kind, argv: ["true"], parser: "exit-code" }] }));
       const unkind = runNode([GATE, "run", "--cwd", dir]);
       assert.equal(unkind.code, 2, unkind.stdout);
-      assert.match(unkind.stdout + unkind.stderr, /"t" needs a kind, "test" or "command"/);
+      assert.match(unkind.stdout + unkind.stderr, kind ? /"t" has the unknown kind "tests"; use "test" or "command"/ : /"t" has no kind; use "test" or "command"/);
     }
+    // What `init` wrote up to v0.9 stays good.
+    const old = ["lint", "typecheck", "format"].map((kind) => ({ id: kind, kind, argv: ["true"], parser: "exit-code" }));
+    write(dir, ".entropy/gate.json", JSON.stringify({ version: 1, checks: old }));
+    assert.equal(runNode([GATE, "run", "--cwd", dir]).code, 0);
   });
 });
 
