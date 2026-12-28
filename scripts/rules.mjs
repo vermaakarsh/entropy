@@ -6,7 +6,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -290,21 +290,46 @@ function addedLines(diff, { commitMark = null, unread = new Set() } = {}) {
   return rows;
 }
 
+/** Store the files as they are now, with the user's own settings, as a tree that no branch points to. */
+export function snapshot(cwd, more = [], without = []) {
+  const dir = mkdtempSync(join(tmpdir(), "entropy-index-"));
+  try {
+    const env = { GIT_INDEX_FILE: join(dir, "index") };
+    // Start from the real index, so that a file only staged or marked with `add -N` counts too.
+    const index = resolve(cwd, git(cwd, ["rev-parse", "--git-path", "index"]).trim());
+    if (existsSync(index)) {
+      copyFileSync(index, env.GIT_INDEX_FILE);
+      // Git trusts a file's timestamp only if the index is newer. A copy is, so give it the old time back.
+      const { atime, mtime } = statSync(index);
+      utimesSync(env.GIT_INDEX_FILE, atime, new Date(Math.floor(mtime.getTime()) - 1));
+    } else git(cwd, ["read-tree", "HEAD"], env);
+    git(cwd, ["add", "-u", "--", ":/"], env);
+    const present = more.filter((p) => existsSync(join(cwd, p)));
+    if (present.length) git(cwd, ["add", "--", ...present], env);
+    if (without.length) git(cwd, ["rm", "-q", "--cached", "--ignore-unmatch", "--", ...without], env);
+    return git(cwd, ["write-tree"], env).trim();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /**
  * Run `body` with settings for git under which no attribute hides a file from a diff, so that only
- * its content can make it binary. They name a git folder of our own that borrows all but that one rule.
+ * its content can make it binary. They name a git folder of our own that borrows the objects. Only
+ * stored content may be compared there: what a file on disk means depends on the user's settings.
  */
 function unhidden(cwd, body) {
   const real = (name) => resolve(cwd, git(cwd, ["rev-parse", "--git-path", name]).trim());
   const dir = mkdtempSync(join(tmpdir(), "entropy-git-"));
   try {
     for (const folder of ["info", "refs"]) mkdirSync(join(dir, folder));
-    for (const file of ["config", "shallow"]) if (existsSync(real(file))) symlinkSync(real(file), join(dir, file));
+    if (existsSync(real("shallow"))) copyFileSync(real("shallow"), join(dir, "shallow"));
     writeFileSync(join(dir, "HEAD"), git(cwd, ["rev-parse", "HEAD"]));
-    const mine = real("info/attributes");
-    writeFileSync(join(dir, "info/attributes"), `${existsSync(mine) ? readFileSync(mine, "utf8") : ""}\n* !diff\n`);
-    const top = git(cwd, ["rev-parse", "--show-toplevel"]).replace(/\n$/, "");
-    return body({ GIT_DIR: dir, GIT_WORK_TREE: top, GIT_INDEX_FILE: real("index"), GIT_OBJECT_DIRECTORY: real("objects"), GIT_OPTIONAL_LOCKS: "0" });
+    writeFileSync(join(dir, "info/attributes"), "* !diff\n");
+    const sha256 = git(cwd, ["rev-parse", "--show-object-format"]).trim() === "sha256";
+    writeFileSync(join(dir, "config"), sha256 ? "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = sha256\n" : "");
+    git(cwd, ["config", "--file", join(dir, "config"), "include.path", real("config")]); // A partial clone fetches what it lacks.
+    return body({ GIT_DIR: dir, GIT_OBJECT_DIRECTORY: real("objects") });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -318,16 +343,17 @@ function unhidden(cwd, body) {
  * Throws when git cannot answer; the caller reports that as an error.
  */
 export function readChange(cwd, base) {
-  const from = git(cwd, ["rev-parse", "--verify", `${base}^{commit}`]).trim();
+  const [from, head] = [base, "HEAD"].map((ref) => git(cwd, ["rev-parse", "--verify", `${ref}^{commit}`]).trim());
   const unread = new Set();
   const names = git(cwd, [...PIN, "diff", "--no-ext-diff", "--no-color", "--no-renames", "--name-status", "-z", base]).split("\0");
   const files = [];
   for (let i = 0; i + 1 < names.length; i += 2) files.push({ status: names[i], path: names[i + 1] });
   const mark = "entropy-commit ";
   // Files that .gitattributes hides are often generated, so they are searched for secrets but not held to our style.
+  const now = snapshot(cwd);
   const [added, history] = unhidden(cwd, (env) => {
-    const look = (args, commitMark) => addedLines(git(cwd, ["-c", "core.fsmonitor=false", ...PIN, ...args], env), { commitMark, unread });
-    return [look(["diff", "--no-renames", ...DIFF, from]), look(["log", "-p", "--no-merges", "--no-renames", `--format=${mark}%H`, ...DIFF, `${from}..HEAD`], mark)];
+    const look = (args, commitMark) => addedLines(git(cwd, [...PIN, ...args], env), { commitMark, unread });
+    return [look(["diff", "--no-renames", ...DIFF, from, now]), look(["log", "-p", "--no-merges", "--no-renames", `--format=${mark}%H`, ...DIFF, `${from}..${head}`], mark)];
   });
   const fresh = addedLines(git(cwd, [...PIN, "diff", "--find-renames", ...DIFF, base]));
   const untracked = git(cwd, [...PIN, "ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean);

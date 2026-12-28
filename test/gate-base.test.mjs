@@ -174,6 +174,15 @@ describe("a branch is judged by the target branch's rules", () => {
     assert.equal(git(dir, ["status", "--porcelain"]), "");
   });
 
+  it("reads the files on disk with the user's settings, wherever those are kept", () => {
+    const dir = repo({ "a.test.mjs": testFile([["a", true]]), "k.txt": `one\n${KEY}\nthree\n` });
+    git(dir, ["config", "include.path", "extra.inc"]);
+    write(dir, ".git/extra.inc", "[core]\n\tautocrlf = true\n");
+    write(dir, "k.txt", `one\r\n${KEY}\r\nthree\r\nfour\r\n`);
+    const { report } = gate(dir);
+    assert.deepEqual([report.findings, report.diff.lines], [[], 1], "only the last line is new");
+  });
+
   it("scans committed, uncommitted, untracked and since-removed lines", () => {
     for (const how of ["committed", "uncommitted", "untracked", "removed"]) {
       const dir = repo({ "a.test.mjs": testFile([["a", true]]), "notes.txt": "x\n" });

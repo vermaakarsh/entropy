@@ -9,11 +9,11 @@
  * Exit: 0 PASS | 1 FAIL | 2 ERROR, could not decide | 3 BASE_RED, a copy of the base fails as well
  */
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { RULES, cleanEnv, compileRepoRules, git, isMain, isSource, isTestFile, readChange, scanLines } from "./rules.mjs";
+import { RULES, cleanEnv, compileRepoRules, git, isMain, isSource, isTestFile, readChange, scanLines, snapshot } from "./rules.mjs";
 import { reviewMain } from "./review.mjs";
 
 export const EXIT = { PASS: 0, FAIL: 1, ERROR: 2, BASE_RED: 3 };
@@ -287,26 +287,7 @@ export const topOf = (cwd) => tryGit(cwd, ["rev-parse", "--show-toplevel"]) || c
 
 /** Content hash of tracked files plus the given untracked ones; ledgers are left out. */
 export function treeId(cwd, untracked) {
-  const extra = untracked ?? git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean);
-  const dir = mkdtempSync(join(tmpdir(), "entropy-index-"));
-  try {
-    const env = { GIT_INDEX_FILE: join(dir, "index") };
-    // Start from the real index, so that a file only staged or marked with `add -N` counts too.
-    const index = resolve(cwd, git(cwd, ["rev-parse", "--git-path", "index"]).trim());
-    if (existsSync(index)) {
-      copyFileSync(index, env.GIT_INDEX_FILE);
-      // Git trusts a file's timestamp only if the index is newer. A copy is, so give it the old time back.
-      const { atime, mtime } = statSync(index);
-      utimesSync(env.GIT_INDEX_FILE, atime, new Date(Math.floor(mtime.getTime()) - 1));
-    } else git(cwd, ["read-tree", "HEAD"], env);
-    git(cwd, ["add", "-u", "--", ":/"], env);
-    const present = extra.filter((p) => existsSync(join(cwd, p)));
-    if (present.length) git(cwd, ["add", "--", ...present], env);
-    git(cwd, ["rm", "-q", "--cached", "--ignore-unmatch", "--", ...LEDGERS], env);
-    return git(cwd, ["write-tree"], env).trim();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  return snapshot(cwd, untracked ?? git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean), LEDGERS);
 }
 
 /**
