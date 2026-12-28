@@ -67,8 +67,8 @@ What `gate.mjs run` holds, with no setting to turn it off:
 
 - It finds the base and uses the **base's** rules. Rules the branch adds run too.
 - It scans committed, uncommitted and untracked lines, and secrets in any commit on the branch, also in
-  files that `.gitattributes` hides from diffs. It cannot search binary content, and says how many such
-  files there are. A value
+  files that `.gitattributes` hides from diffs. It cannot search binary files or those over 50 MB, and
+  says how many there are. A value
   under a name such as `token` is reported unless it is clearly words, a reference or a version; add a
   harmless one to `known_safe`. In a lockfile such a name may be a package, so only known key formats
   count there. What looks like a label is missed: a secret made only of plain words, one

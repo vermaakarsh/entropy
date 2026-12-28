@@ -121,7 +121,7 @@ describe("a branch is judged by the target branch's rules", () => {
     const dir = repo({ "a.test.mjs": testFile([["a", true]]), "old.lock": `${KEY}\n`, ".gitattributes": "*.lock -diff\n*.dat binary\n*.gen.ts -diff\n" });
     const seen = () => {
       const r = gate(dir);
-      return [r.report.findings.map((f) => `${f.rule} ${f.path}:${f.line}${/in history/.test(f.message) ? " before" : ""}`), r.report.diff.binary];
+      return [r.report.findings.map((f) => `${f.rule} ${f.path}:${f.line}${/in history/.test(f.message) ? " before" : ""}`), r.report.diff.unread];
     };
     write(dir, "old.lock", `${KEY}\nmore\n`);
     assert.deepEqual(seen(), [[], 0], "what the base already holds is not new");
@@ -146,7 +146,32 @@ describe("a branch is judged by the target branch's rules", () => {
     commit(dir, "Swap it");
     write(dir, "new.png", Buffer.from(`\0\n${KEY}\n`));
     assert.deepEqual(seen(), [[], 3]);
-    assert.match(runNode([GATE, "run", "--cwd", dir]).stdout, /scanned \d+ added lines in \d+ files, 3 binary not searched;/);
+    assert.match(runNode([GATE, "run", "--cwd", dir]).stdout, /scanned \d+ added lines in \d+ files, 3 not searched \(binary or over 50 MB\);/);
+  });
+
+  it("leaves it to git what is binary, also when a path changes from one to the other", () => {
+    const dir = repo({ "a.test.mjs": testFile([["a", true]]), "b.png": Buffer.from("\0\n"), ".gitattributes": "*.dat binary\ngen/** -diff\n" });
+    const found = () => gate(dir).report.findings.map((f) => `${f.path}:${f.line}`);
+    write(dir, "x.dat", Buffer.from("\0\n"));
+    commit(dir, "Binary first");
+    write(dir, "x.dat", `one\n${KEY}\n`);
+    commit(dir, "Then text");
+    assert.deepEqual(found(), ["x.dat:2"]);
+    git(dir, ["reset", "-q", "--hard", "main"]);
+    write(dir, "x.dat", `one\n${KEY}\n`);
+    commit(dir, "Text first");
+    write(dir, "x.dat", Buffer.from("\0\n"));
+    assert.deepEqual(found(), ["x.dat:2"], "binary by now, but the commit still holds the key");
+    git(dir, ["reset", "-q", "--hard", "main"]);
+    unlinkSync(join(dir, "b.png"));
+    symlinkSync("nowhere", join(dir, "b.png"));
+    assert.equal(gate(dir).code, 0, "a link in place of an image");
+    for (let i = 0; i < 3000; i++) write(dir, `gen/${"long-folder-name/".repeat(20)}${i}.txt`, "x\n");
+    write(dir, "gen/last.txt", `${KEY}\n`);
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "Many hidden files"]);
+    assert.deepEqual(found(), ["gen/last.txt:1"]);
+    assert.equal(git(dir, ["status", "--porcelain"]), "");
   });
 
   it("scans committed, uncommitted, untracked and since-removed lines", () => {
