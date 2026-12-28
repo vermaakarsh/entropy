@@ -117,6 +117,38 @@ describe("a branch is judged by the target branch's rules", () => {
     assert.deepEqual(found(gate(dir)), [["aws-access-key", "sub/yarn.lock"]], "also when git does not know it yet");
   });
 
+  it("finds a key in a file that .gitattributes hides from diffs, and says what it did not search", () => {
+    const dir = repo({ "a.test.mjs": testFile([["a", true]]), "old.lock": `${KEY}\n`, ".gitattributes": "*.lock -diff\n*.dat binary\n*.gen.ts -diff\n" });
+    const seen = () => {
+      const r = gate(dir);
+      return [r.report.findings.map((f) => `${f.rule} ${f.path}:${f.line}${/in history/.test(f.message) ? " before" : ""}`), r.report.diff.binary];
+    };
+    write(dir, "old.lock", `${KEY}\nmore\n`);
+    assert.deepEqual(seen(), [[], 0], "what the base already holds is not new");
+    write(dir, "old.lock", `${KEY}\nmore\n${KEY}x ${KEY}\n`);
+    assert.deepEqual(seen(), [["aws-access-key old.lock:3"], 0]);
+    write(dir, "old.lock", `${KEY}\nmore\n`);
+    write(dir, "api.gen.ts", ["// @ts-", "nocheck\nexport const a = 1;\n"].join(""));
+    commit(dir, "Generate");
+    assert.deepEqual(seen(), [[], 0], "generated code is not held to our style");
+    write(dir, "sub/näme 1.dat", `one\n${KEY}\n`);
+    commit(dir, "Add a file");
+    assert.deepEqual(seen(), [["aws-access-key sub/näme 1.dat:2"], 0]);
+    git(dir, ["rm", "-q", "sub/näme 1.dat"]);
+    commit(dir, "Remove it");
+    assert.deepEqual(seen(), [["aws-access-key sub/näme 1.dat:2 before"], 0]);
+    git(dir, ["reset", "-q", "--hard", "main"]);
+    // Real binary content stays out, committed, untracked or gone again, and is counted.
+    write(dir, "gone.dat", Buffer.from(`\0\n${KEY}\n`));
+    commit(dir, "Add an image");
+    git(dir, ["rm", "-q", "gone.dat"]);
+    write(dir, "kept.png", Buffer.from(`\0\n${KEY}\n`));
+    commit(dir, "Swap it");
+    write(dir, "new.png", Buffer.from(`\0\n${KEY}\n`));
+    assert.deepEqual(seen(), [[], 3]);
+    assert.match(runNode([GATE, "run", "--cwd", dir]).stdout, /scanned \d+ added lines in \d+ files, 3 binary not searched;/);
+  });
+
   it("scans committed, uncommitted, untracked and since-removed lines", () => {
     for (const how of ["committed", "uncommitted", "untracked", "removed"]) {
       const dir = repo({ "a.test.mjs": testFile([["a", true]]), "notes.txt": "x\n" });

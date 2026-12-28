@@ -4,9 +4,9 @@
  * A rule is trusted only because it proves itself: `bad` must be caught, `good`
  * must not. The tests loop over RULES; a repo's own rules are proven on every load.
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -286,30 +286,69 @@ function addedLines(diff, rows = [], commitMark = null) {
   return rows;
 }
 
+// Git's own test for binary content: a NUL byte near the start.
+const START = 8000;
+const isBinary = (bytes) => bytes.subarray(0, START).includes(0);
+
+function startOf(file) {
+  const [bytes, open] = [Buffer.alloc(START), openSync(file, "r")];
+  try {
+    return bytes.subarray(0, readSync(open, bytes, 0, START, 0));
+  } finally {
+    closeSync(open);
+  }
+}
+
+/** The start of a file as a commit holds it. Git is stopped there, since the rest may be huge. */
+const startAt = (cwd, commit, path) => spawnSync("git", ["cat-file", "blob", `${commit}:${path}`], { cwd, maxBuffer: START, env: cleanEnv() }).stdout;
+
 /**
  * Everything the change adds: committed, uncommitted and untracked, against `base`.
  * `added` treats a renamed file as new, for secrets; `fresh` holds only lines really written.
  * `history` holds lines added by any commit on the branch, so a removed secret is
- * still seen. Throws when git cannot answer; the caller reports that as an error.
+ * still seen. `binary` names files whose content cannot be searched.
+ * Throws when git cannot answer; the caller reports that as an error.
  */
 export function readChange(cwd, base) {
   const names = git(cwd, [...PIN, "diff", "--no-ext-diff", "--no-color", "--no-renames", "--name-status", "-z", base]).split("\0");
   const files = [];
   for (let i = 0; i + 1 < names.length; i += 2) files.push({ status: names[i], path: names[i + 1] });
-  const added = addedLines(git(cwd, [...PIN, "diff", "--no-renames", ...DIFF, base]));
-  const fresh = addedLines(git(cwd, [...PIN, "diff", "--find-renames", ...DIFF, base]));
+  const mark = "entropy-commit ";
+  const log = ["log", "--no-merges", "--no-renames", `--format=${mark}%H`];
+  const range = `${base}..HEAD`;
+  // Git shows no line of a file that it calls binary. Where only .gitattributes says so, ask again with --text.
+  const binary = new Set();
+  const [hidden, hiddenBefore] = [new Set(), new Set()];
+  const sort = (into, path, start) => (isBinary(start) ? binary : into).add(path);
+  const unseen = (args) => git(cwd, [...PIN, ...args]).split("\0").map((entry) => entry.replace(/^\n/, ""));
+  for (const entry of unseen(["diff", "--no-ext-diff", "--no-renames", "--diff-filter=d", "--numstat", "-z", base])) {
+    if (entry.startsWith("-\t-\t")) sort(hidden, entry.slice(4), startOf(join(cwd, entry.slice(4))));
+  }
+  let commit = "";
+  for (const entry of unseen([...log, "--diff-filter=d", "--numstat", "-z", range])) {
+    if (entry.startsWith(mark)) commit = entry.slice(mark.length);
+    else if (entry.startsWith("-\t-\t")) sort(hiddenBefore, entry.slice(4), startAt(cwd, commit, entry.slice(4)));
+  }
+  const read = (args, also = [], commitMark) => {
+    const rows = addedLines(git(cwd, [...PIN, ...args]), [], commitMark);
+    const more = [...also].filter((p) => !binary.has(p)).map((p) => `:(top,literal)${p}`);
+    return more.length ? addedLines(git(cwd, [...PIN, ...args, "--text", "--", ...more]), rows, commitMark) : rows;
+  };
+  const added = read(["diff", "--no-renames", ...DIFF, base], hidden);
+  const fresh = read(["diff", "--find-renames", ...DIFF, base]); // Hidden files are often generated, so they are searched for secrets only.
   const untracked = git(cwd, [...PIN, "ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean);
   for (const path of untracked) {
     files.push({ status: "A", path });
     const abs = join(cwd, path);
     if (!existsSync(abs) || !statSync(abs).isFile()) continue;
-    const bytes = readFileSync(abs);
-    if (bytes.includes(0)) continue;
-    bytes.toString("utf8").split("\n").forEach((text, i) => [added, fresh].forEach((rows) => rows.push({ path, line: i + 1, text })));
+    if (isBinary(startOf(abs))) {
+      binary.add(path);
+      continue;
+    }
+    readFileSync(abs, "utf8").split("\n").forEach((text, i) => [added, fresh].forEach((rows) => rows.push({ path, line: i + 1, text })));
   }
-  const mark = "entropy-commit ";
-  const history = addedLines(git(cwd, [...PIN, "log", "-p", "--no-merges", "--no-renames", `--format=${mark}%H`, ...DIFF, `${base}..HEAD`]), [], mark);
-  return { files, added, fresh, history, untracked };
+  const history = read([...log, "-p", ...DIFF, range], hiddenBefore, mark);
+  return { files, added, fresh, history, untracked, binary };
 }
 
 export const isTestFile = (path) => TEST.test(path);

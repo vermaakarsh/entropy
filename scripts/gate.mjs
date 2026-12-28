@@ -629,7 +629,7 @@ function sizeAndWiringWarnings(cwd, change) {
 
 export async function runGate({ cwd: from, base: named, advise = false }) {
   const cwd = topOf(from);
-  const report = { verdict: "ERROR", reason: "", exit_code: EXIT.ERROR, head: null, base: null, base_ref: null, tree: null, dirty: null, rules_from: null, started_at: new Date().toISOString(), node: process.version, checks: [], findings: [], warnings: [], diff: { files: 0, lines: 0 } };
+  const report = { verdict: "ERROR", reason: "", exit_code: EXIT.ERROR, head: null, base: null, base_ref: null, tree: null, dirty: null, rules_from: null, started_at: new Date().toISOString(), node: process.version, checks: [], findings: [], warnings: [], diff: { files: 0, lines: 0, binary: 0 } };
   const finish = (verdict, reason, message) => Object.assign(report, { verdict, reason, exit_code: EXIT[verdict], ...(message ? { message } : {}) });
   try {
     const base = resolveBase(cwd, named);
@@ -640,7 +640,7 @@ export async function runGate({ cwd: from, base: named, advise = false }) {
     Object.assign(report, {
       head: git(cwd, ["rev-parse", "HEAD"]).trim(), base: base.commit, base_ref: base.ref, tree, rules_from: source,
       dirty: git(cwd, ["status", "--porcelain", "--", ":/", ...LEDGERS.map((l) => `:(exclude,top)${l}`)]).trim() !== "",
-      diff: { files: change.files.length, lines: change.added.length },
+      diff: { files: change.files.length, lines: change.added.length, binary: change.binary.size },
     });
     if (config.retired.length) report.warnings.push({ code: "retired-setting", message: `delete these unused settings from gate.json: ${config.retired.join(", ")}` });
 
@@ -723,7 +723,8 @@ function printReport(r) {
     const was = c.base && c.base.total !== null ? `, base ran ${c.base.total - c.base.skipped}` : "";
     console.log(`  ${c.status.padEnd(10)} ${c.id}: ${count}${was}`);
   }
-  console.log(`  scanned ${r.diff.lines} added lines in ${r.diff.files} files; rules from ${r.rules_from}`);
+  const unsearched = r.diff.binary ? `, ${r.diff.binary} binary not searched` : "";
+  console.log(`  scanned ${r.diff.lines} added lines in ${r.diff.files} files${unsearched}; rules from ${r.rules_from}`);
   for (const f of r.findings) console.log(`  FINDING ${f.path ? `${f.path}${f.line ? `:${f.line}` : ""} ` : ""}[${f.rule}] ${f.message}\n          fix: ${f.fix}${f.safe_id ? ` If it is known to be harmless, add "${f.safe_id}" to known_safe.` : ""}`);
   for (const w of r.warnings) console.log(`  WARN [${w.code}] ${w.path ? `${w.path}: ` : ""}${w.message}`);
   if (r.message) console.log(`  ${r.message}`);
