@@ -1,0 +1,13 @@
+{
+  "name": "entropy",
+  "description": "Four engineering skills, and plain programs that hold them.",
+  "owner": { "name": "vermaakarsh" },
+  "plugins": [
+    {
+      "name": "entropy",
+      "source": "./",
+      "description": "Shape, prove, vet and prune: four engineering skills held by plain programs that need no model.",
+      "category": "development"
+    }
+  ]
+}

@@ -29,15 +29,27 @@ flowchart LR
 
 ## Start (5 minutes)
 
+**The skills.** In Claude Code:
+
+```
+/plugin marketplace add vermaakarsh/entropy
+/plugin install entropy@entropy
+```
+
+In another agent, copy the four folders in `skills/` to where it looks for skills.
+
+**The programs.** Each project gets its own copy, so CI has it too. With the plugin, ask your agent to
+add the entropy gate to the project. Without it:
+
 ```bash
-# In your project, with this repo cloned beside it:
+git clone --depth 1 https://github.com/vermaakarsh/entropy ../entropy
 node ../entropy/scripts/gate.mjs init    # writes .entropy/ and two lines in .gitattributes
 git add .entropy .gitattributes && git commit -m "Add the gate"
 node .entropy/gate.mjs run
 ```
 
-Read `gate.json` once: `init` guesses the checks from committed files. Copy the four `skills/`
-folders to where your agent looks for skills. Until CI or a hook runs the gate, it warns `unwired`.
+Read `gate.json` once: `init` guesses the checks from committed files. Until CI or a hook runs the
+gate, it warns `unwired`.
 
 Once that has landed, run the **target branch's** copy in CI, so that a branch cannot replace its own judge:
 
@@ -53,7 +65,8 @@ Once that has landed, run the **target branch's** copy in CI, so that a branch c
 ```
 
 Then make the check required on your host. A file in a repository cannot do that for you.
-If you have other skill packs, `node scripts/doctor.mjs --dirs <skill folders>` lists clashes.
+If you have other skill packs, `node scripts/doctor.mjs --dirs <skill folders>`, run in a clone of this
+repository, lists clashes.
 
 ## The programs
 
