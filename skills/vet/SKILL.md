@@ -11,6 +11,9 @@ Single job: take a diff from open to ready. The reviewer never edits the tree.
 ## Layer 0 first
 
 Run `node .entropy/gate.mjs run`. It finds the branch this one merges into, or asks for `--base`.
+If the project has no `.entropy/`, ask the owner whether to add it. With the plugin the program lies in
+`../../scripts/`, seen from this skill's folder: run `node <that folder>/gate.mjs init` in the project.
+A copied skill needs a clone of `github.com/vermaakarsh/entropy` for that.
 
 | Exit | Meaning | Do |
 | --- | --- | --- |

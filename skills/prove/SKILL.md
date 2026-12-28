@@ -50,6 +50,9 @@ On a bug, follow [references/diagnose.md](references/diagnose.md).
 A claim that something improved (speed, size, quality, a prompt, a harness, a model) goes
 through `node .entropy/climb.mjs`, which measures both versions itself and answers KEEP, REVERT,
 INCONCLUSIVE or INVALID. Read [references/improve.md](references/improve.md) first.
+If the project has no `.entropy/`, ask the owner whether to add it. With the plugin the program lies in
+`../../scripts/`, seen from this skill's folder: run `node <that folder>/gate.mjs init` in the project.
+A copied skill needs a clone of `github.com/vermaakarsh/entropy` for that.
 
 ## Attack the Premise
 
