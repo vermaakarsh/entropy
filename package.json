@@ -4,6 +4,7 @@
   "description": "Four engineering skills, and plain programs that hold them. No model needed.",
   "type": "module",
   "license": "MIT",
+  "repository": "github:vermaakarsh/entropy",
   "engines": {
     "node": ">=20"
   },
