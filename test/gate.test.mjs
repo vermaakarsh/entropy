@@ -72,6 +72,48 @@ describe("gate helpers", () => {
     assert.deepEqual(read("cargo-test", "running 3 tests\ntest result: ok. 2 passed; 0 failed; 1 ignored; 0 measured\nrunning 2 tests\n"), [5, 1]);
     assert.deepEqual(read("go-test-json", '{"Action":"fail","Package":"p","Test":"T"}\n{"Action":"skip","Package":"p","Test":"U"}\n'), [2, 1]);
   });
+
+  it("takes a unittest class that skips itself for no test, and a test with skipped parts for one", () => {
+    const read = (lines, summary) => {
+      const { total, skipped } = parseOutput({ parser: "unittest" }, { stdout: "", stderr: [...lines, "", "-".repeat(70), ...summary].join("\n") }, REPO_ROOT);
+      return { ran: total - skipped, skipped };
+    };
+    const lines = [
+      "test_a (test_x.A.test_a) ... ok",
+      "test_parts (test_x.A.test_parts) ... ",
+      "  test_parts (test_x.A.test_parts) (i=1) ... skipped 'no net'",
+      "  test_parts (test_x.A.test_parts) (i=2) ... skipped 'no net'",
+      "  test_parts (test_x.A.test_parts) (i=3) ... skipped 'no net'",
+      "test_told (test_x.A.test_told)",
+      "Says what it does. ... ",
+      "  test_told (test_x.A.test_told) [first] (i=1)",
+      "Says what it does. ... skipped 'no net'",
+      "  test_told (test_x.A.test_told) [first] (i=2)",
+      "Says what it does. ... skipped \"it's off\"",
+      "test_whole (test_x.A.test_whole) ... skipped 'later'",
+      "connecting",
+      "setUpClass (test_x.B) ... skipped 'no db'",
+      "setUpModule (test_y) ... skipped 'no db'",
+      "test_a (test_x.C.test_a) ... ok",
+      "tearDownClass (test_x.C) ... skipped 'late'",
+    ];
+    assert.deepEqual(read(lines, ["Ran 5 tests in 0.1s", "", "OK (skipped=9)"]), { ran: 2, skipped: 9 });
+    // What a test prints itself is no reason to count one more.
+    const printed = ["test_a (test_x.A.test_a) ... skipped 'a.txt'", "skipped 'b.txt'", "Loading ... ok", "skipped 'later'"];
+    assert.deepEqual(read(printed, ["Ran 1 test in 0.1s", "", "OK (skipped=1)"]), { ran: 0, skipped: 1 });
+    // Classes made by one function share a name. Each of their tests begins with a line of its own.
+    const twin = ["test_a (test_x.make.<locals>.T.test_a) ... ", "  test_a (test_x.make.<locals>.T.test_a) (i=1) ... skipped 'no net'", "  printed by the test"];
+    assert.deepEqual(read([...twin, ...twin], ["Ran 2 tests in 0.1s", "", "OK (skipped=2)"]), { ran: 0, skipped: 2 });
+    // A docstring may speak of setUpClass. It stands under the name of its test, or under that of a part.
+    const told = ["test_a (test_x.A.test_a)", "Raised in setUpClass (issue-12) ... skipped 'later'", "test_b (test_x.A.test_b)", "setUpClass (issue-12) ... skipped 'later'"];
+    const parts = ["test_c (test_x.A.test_c)", "setUpClass (issue-12) ... ", "  test_c (test_x.A.test_c) [first]", "setUpClass (issue-12) ... skipped 'no net'"];
+    assert.deepEqual(read([...told, ...parts], ["Ran 3 tests in 0.1s", "", "OK (skipped=3)"]), { ran: 0, skipped: 3 });
+    // Never more than the skips that unittest itself reports, so a run that breaks off early counts nothing.
+    assert.deepEqual(read(["setUpClass (test_x.B) ... skipped 'no db'"], []), { ran: 0, skipped: 0 });
+    // Only the run that is counted: a second one has its own classes.
+    const second = ["Ran 3 tests in 0.1s", "", "OK (skipped=1)", "", "setUpClass (test_z.D) ... skipped 'no db'", "", "Ran 0 tests in 0.1s", "", "OK (skipped=1)"];
+    assert.deepEqual(read(["test_a (test_x.A.test_a) ... skipped 'later'"], second), { ran: 2, skipped: 1 });
+  });
 });
 
 describe("gate init + run", () => {

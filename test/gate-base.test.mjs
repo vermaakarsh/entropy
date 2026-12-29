@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, symlinkSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { git, initGit, REPO_ROOT, runNode, tmpDir, write } from "./helpers.mjs";
@@ -243,6 +244,31 @@ describe("a red check never passes", () => {
     assert.equal(r.report.checks[0].skipped, 1);
     assert.ok(r.report.warnings.some((w) => w.code === "reasoned-exception"));
     assert.match(r.report.warnings.find((w) => w.code === "tests-dropped").message, /ran 1 tests and skipped 1, the base ran 2 and skipped 0; reason given: case 1/);
+  });
+
+  const python = spawnSync("python3", ["-c", "import sys; sys.exit(sys.version_info < (3, 11))"]).status === 0;
+  it("does not take a new unittest class that skips itself for a dropped test", { skip: !python && "needs Python 3.11" }, () => {
+    const suite = (name, body, at = "    @classmethod\n    def setUpClass(cls): ") => `import unittest\n\nclass ${name}(unittest.TestCase):\n${body ? `${at}${body}\n` : ""}    def test_a(self): pass\n    def test_b(self): pass\n`;
+    const skip = 'raise unittest.SkipTest("no database here")  # reason: runs where there is one';
+    const dir = tmpDir("gb-py-");
+    write(dir, ".gitignore", "__pycache__/\n");
+    write(dir, "test_a.py", suite("A"));
+    write(dir, "test_b.py", suite("B"));
+    initGit(dir);
+    git(dir, ["branch", "-M", "main"]);
+    runNode([GATE, "init", "--cwd", dir]);
+    commit(dir, "gate");
+    git(dir, ["switch", "-c", "work"]);
+    write(dir, "test_db.py", suite("Db", skip));
+    commit(dir, "Add database tests");
+    const added = gate(dir);
+    assert.equal(added.code, 0, added.text);
+    assert.match(added.report.warnings.find((w) => w.code === "tests-skipped").message, /ran 4 tests and skipped 1, the base ran 4 and skipped 0/);
+    write(dir, "test_b.py", suite("B", skip));
+    commit(dir, "Skip a class that ran");
+    const lost = gate(dir);
+    assert.equal(lost.code, 1, lost.text);
+    assert.match(lost.report.findings.find((f) => f.rule === "tests-dropped").message, /ran 2 tests and skipped 2, the base ran 4 and skipped 0/);
   });
 
   it("does not take a skip in one suite for the reason why another suite lost a test", () => {

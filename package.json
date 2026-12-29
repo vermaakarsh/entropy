@@ -1,6 +1,6 @@
 {
   "name": "entropy",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "description": "Four engineering skills, and plain programs that hold them. No model needed.",
   "type": "module",
   "license": "MIT",

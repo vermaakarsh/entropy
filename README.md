@@ -92,7 +92,8 @@ What `gate.mjs run` holds, with no setting to turn it off:
   tests are skipped than on the base, in whatever way the skip is written. If it cannot count the tests,
   as with the parsers `exit-code` and `file-count`, it says so. Give each run of a test tool a check of
   its own: of `pytest a && pytest b` only the first is counted, and of two different tools only one.
-  Node counts a test file with no test in it as one test.
+  Node counts a test file with no test in it as one test. Run `unittest` with `-v` on Python 3.11 or
+  later: otherwise a new class that skips itself in `setUpClass` looks like a dropped test.
 - A red check never passes, not even when the base is red too: no program can be sure which failure
   is the old one. Skip each old failure with a `reason: <why>` on its line, and add that commit line.
   The suite is then green, and a new failure shows.
