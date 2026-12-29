@@ -197,6 +197,25 @@ function countNode(text) {
 }
 
 /**
+ * unittest tells how many skips there were, not how many tests were skipped: a class or module that skips
+ * itself is one skip and no test, and a test with three skipped parts (`subTest`) is three skips. The total
+ * gets those that are no test of their own. Only the lines of `-v` show them, from Python 3.11 on. A skip
+ * that is not clearly one of them counts as a skipped test: that can fail a change, but not pass one.
+ */
+function countUnittest(text) {
+  const ran = /Ran (\d+) tests?/.exec(text);
+  const skipped = first(text, /skipped=(\d+)/);
+  const lines = text.slice(0, ran?.index);
+  // Under a line that ends in a bracket it is not a class but the docstring of the test named there.
+  const whole = lines.matchAll(/(?<![)\]]\n)^(?:setUp|tearDown)(?:Class|Module) \(\S+\) \.\.\. skipped /gm);
+  // A part has the name of its test, then the first line of the docstring if there is one. Two tests can
+  // share a name, but each begins with a line of its own, so parts in a row belong to one test.
+  const parts = lines.matchAll(/^ {2}(\S+ \(\S+\)) .*?(?:\n.*?)?? \.\.\. (skipped .*\n(?= {2}\1 ))?/gm);
+  const extra = [...whole].length + [...parts].filter((part) => part[2]).length;
+  return { total: Number(ran?.[1] || 0) + Math.min(skipped, extra), skipped };
+}
+
+/**
  * How much ran and how much was skipped. Which test failed is left to the person reading:
  * no parser here ever turns a red command into a pass.
  */
@@ -213,7 +232,7 @@ export function parseOutput(check, ran, root) {
       return { total: first(text, /(\d+) passed/) + first(text, /(\d+) failed/) + first(text, /(\d+) errors?\b/) + skipped, skipped };
     }
     case "unittest":
-      return { total: first(text, /Ran (\d+) tests?/), skipped: first(text, /skipped=(\d+)/) };
+      return countUnittest(text);
     case "go-test-json": {
       const seen = { pass: 0, fail: 0, skip: 0 };
       for (const line of ran.stdout.split("\n")) {
