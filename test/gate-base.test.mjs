@@ -251,6 +251,7 @@ describe("a red check never passes", () => {
     const suite = (name, body, at = "    @classmethod\n    def setUpClass(cls): ") => `import unittest\n\nclass ${name}(unittest.TestCase):\n${body ? `${at}${body}\n` : ""}    def test_a(self): pass\n    def test_b(self): pass\n`;
     const skip = 'raise unittest.SkipTest("no database here")  # reason: runs where there is one';
     const dir = tmpDir("gb-py-");
+    write(dir, ".gitignore", "__pycache__/\n");
     write(dir, "test_a.py", suite("A"));
     write(dir, "test_b.py", suite("B"));
     initGit(dir);
