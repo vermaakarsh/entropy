@@ -6,8 +6,9 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Joined at run time, so this file never contains the text its own rules look for.
@@ -259,7 +260,8 @@ export function git(cwd, args, env) {
 
 // Every option that personal git settings could change is pinned.
 const DIFF = ["--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "-U0"];
-const PIN = ["-c", "core.quotepath=off", "-c", "log.showSignature=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false"];
+const PIN = ["-c", "core.quotepath=off", "-c", "log.showSignature=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "core.bigFileThreshold=50m"];
+const HUGE = 50 * 2 ** 20; // Git calls a file binary from there on, too.
 
 const LOCKFILE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|packages\.lock\.json|pnpm-lock\.yaml|bun\.lockb?|go\.sum|\.terraform\.lock\.hcl)$|\.lock$/;
 
@@ -270,13 +272,15 @@ function realPath(field) {
   return field.slice(1, field.lastIndexOf('"')).replace(/\\([0-7]{3}|.)/g, (_, c) => (/^[0-7]{3}$/.test(c) ? String.fromCharCode(parseInt(c, 8)) : escapes[c] ?? c));
 }
 
-function addedLines(diff, rows = [], commitMark = null) {
+function addedLines(diff, { commitMark = null, unread = new Set() } = {}) {
+  const rows = [];
   let path = null;
   let line = 0;
   let commit = null;
   for (const text of diff.split("\n")) {
     if (commitMark && text.startsWith(commitMark)) commit = text.slice(commitMark.length);
     else if (text.startsWith("+++ ")) path = text === "+++ /dev/null" ? null : realPath(text.slice(4)).slice(2);
+    else if (text.startsWith("Binary files ") && !text.endsWith(" and /dev/null differ")) unread.add(realPath(/^.* and (.+) differ$/.exec(text)[1]).slice(2));
     else if (text.startsWith("@@")) line = Number(/\+(\d+)/.exec(text)?.[1] || 0);
     else if (text.startsWith("+") && path) {
       rows.push(commit ? { path, line, text: text.slice(1), commit } : { path, line, text: text.slice(1) });
@@ -286,30 +290,85 @@ function addedLines(diff, rows = [], commitMark = null) {
   return rows;
 }
 
+/** Store the files as they are now, with the user's own settings, as a tree that no branch points to. */
+export function snapshot(cwd, more = [], without = []) {
+  const dir = mkdtempSync(join(tmpdir(), "entropy-index-"));
+  try {
+    const env = { GIT_INDEX_FILE: join(dir, "index") };
+    // Start from the real index, so that a file only staged or marked with `add -N` counts too.
+    const index = resolve(cwd, git(cwd, ["rev-parse", "--git-path", "index"]).trim());
+    if (existsSync(index)) {
+      copyFileSync(index, env.GIT_INDEX_FILE);
+      // Git trusts a file's timestamp only if the index is newer. A copy is, so give it the old time back.
+      const { atime, mtime } = statSync(index);
+      utimesSync(env.GIT_INDEX_FILE, atime, new Date(Math.floor(mtime.getTime()) - 1));
+    } else git(cwd, ["read-tree", "HEAD"], env);
+    git(cwd, ["add", "-u", "--", ":/"], env);
+    const present = more.filter((p) => existsSync(join(cwd, p)));
+    if (present.length) git(cwd, ["add", "--", ...present], env);
+    if (without.length) git(cwd, ["rm", "-q", "--cached", "--ignore-unmatch", "--", ...without], env);
+    return git(cwd, ["write-tree"], env).trim();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Run `body` with settings for git under which no attribute hides a file from a diff, so that only
+ * its content can make it binary. They name a git folder of our own that borrows the objects. Only
+ * stored content may be compared there: what a file on disk means depends on the user's settings.
+ */
+function unhidden(cwd, body) {
+  const real = (name) => resolve(cwd, git(cwd, ["rev-parse", "--git-path", name]).trim());
+  const dir = mkdtempSync(join(tmpdir(), "entropy-git-"));
+  try {
+    for (const folder of ["info", "refs"]) mkdirSync(join(dir, folder));
+    if (existsSync(real("shallow"))) copyFileSync(real("shallow"), join(dir, "shallow"));
+    writeFileSync(join(dir, "HEAD"), git(cwd, ["rev-parse", "HEAD"]));
+    writeFileSync(join(dir, "info/attributes"), "* !diff\n");
+    const sha256 = git(cwd, ["rev-parse", "--show-object-format"]).trim() === "sha256";
+    writeFileSync(join(dir, "config"), sha256 ? "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = sha256\n" : "");
+    git(cwd, ["config", "--file", join(dir, "config"), "include.path", real("config")]); // A partial clone fetches what it lacks.
+    return body({ GIT_DIR: dir, GIT_OBJECT_DIRECTORY: real("objects") });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /**
  * Everything the change adds: committed, uncommitted and untracked, against `base`.
  * `added` treats a renamed file as new, for secrets; `fresh` holds only lines really written.
  * `history` holds lines added by any commit on the branch, so a removed secret is
- * still seen. Throws when git cannot answer; the caller reports that as an error.
+ * still seen. `unread` names files that cannot be searched, being binary or huge.
+ * Throws when git cannot answer; the caller reports that as an error.
  */
 export function readChange(cwd, base) {
+  const [from, head] = [base, "HEAD"].map((ref) => git(cwd, ["rev-parse", "--verify", `${ref}^{commit}`]).trim());
+  const unread = new Set();
   const names = git(cwd, [...PIN, "diff", "--no-ext-diff", "--no-color", "--no-renames", "--name-status", "-z", base]).split("\0");
   const files = [];
   for (let i = 0; i + 1 < names.length; i += 2) files.push({ status: names[i], path: names[i + 1] });
-  const added = addedLines(git(cwd, [...PIN, "diff", "--no-renames", ...DIFF, base]));
+  const mark = "entropy-commit ";
+  // Files that .gitattributes hides are often generated, so they are searched for secrets but not held to our style.
+  const now = snapshot(cwd);
+  const [added, history] = unhidden(cwd, (env) => {
+    const look = (args, commitMark) => addedLines(git(cwd, [...PIN, ...args], env), { commitMark, unread });
+    return [look(["diff", "--no-renames", ...DIFF, from, now]), look(["log", "-p", "--no-merges", "--no-renames", `--format=${mark}%H`, ...DIFF, `${from}..${head}`], mark)];
+  });
   const fresh = addedLines(git(cwd, [...PIN, "diff", "--find-renames", ...DIFF, base]));
   const untracked = git(cwd, [...PIN, "ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean);
   for (const path of untracked) {
     files.push({ status: "A", path });
     const abs = join(cwd, path);
     if (!existsSync(abs) || !statSync(abs).isFile()) continue;
-    const bytes = readFileSync(abs);
-    if (bytes.includes(0)) continue;
+    const bytes = statSync(abs).size < HUGE ? readFileSync(abs) : null;
+    if (!bytes || bytes.subarray(0, 8000).includes(0)) {
+      unread.add(path); // The start is where git looks as well.
+      continue;
+    }
     bytes.toString("utf8").split("\n").forEach((text, i) => [added, fresh].forEach((rows) => rows.push({ path, line: i + 1, text })));
   }
-  const mark = "entropy-commit ";
-  const history = addedLines(git(cwd, [...PIN, "log", "-p", "--no-merges", "--no-renames", `--format=${mark}%H`, ...DIFF, `${base}..HEAD`]), [], mark);
-  return { files, added, fresh, history, untracked };
+  return { files, added, fresh, history, untracked, unread };
 }
 
 export const isTestFile = (path) => TEST.test(path);

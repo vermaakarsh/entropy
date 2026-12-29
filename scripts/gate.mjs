@@ -9,11 +9,11 @@
  * Exit: 0 PASS | 1 FAIL | 2 ERROR, could not decide | 3 BASE_RED, a copy of the base fails as well
  */
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { RULES, cleanEnv, compileRepoRules, git, isMain, isSource, isTestFile, readChange, scanLines } from "./rules.mjs";
+import { RULES, cleanEnv, compileRepoRules, git, isMain, isSource, isTestFile, readChange, scanLines, snapshot } from "./rules.mjs";
 import { reviewMain } from "./review.mjs";
 
 export const EXIT = { PASS: 0, FAIL: 1, ERROR: 2, BASE_RED: 3 };
@@ -287,26 +287,7 @@ export const topOf = (cwd) => tryGit(cwd, ["rev-parse", "--show-toplevel"]) || c
 
 /** Content hash of tracked files plus the given untracked ones; ledgers are left out. */
 export function treeId(cwd, untracked) {
-  const extra = untracked ?? git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean);
-  const dir = mkdtempSync(join(tmpdir(), "entropy-index-"));
-  try {
-    const env = { GIT_INDEX_FILE: join(dir, "index") };
-    // Start from the real index, so that a file only staged or marked with `add -N` counts too.
-    const index = resolve(cwd, git(cwd, ["rev-parse", "--git-path", "index"]).trim());
-    if (existsSync(index)) {
-      copyFileSync(index, env.GIT_INDEX_FILE);
-      // Git trusts a file's timestamp only if the index is newer. A copy is, so give it the old time back.
-      const { atime, mtime } = statSync(index);
-      utimesSync(env.GIT_INDEX_FILE, atime, new Date(Math.floor(mtime.getTime()) - 1));
-    } else git(cwd, ["read-tree", "HEAD"], env);
-    git(cwd, ["add", "-u", "--", ":/"], env);
-    const present = extra.filter((p) => existsSync(join(cwd, p)));
-    if (present.length) git(cwd, ["add", "--", ...present], env);
-    git(cwd, ["rm", "-q", "--cached", "--ignore-unmatch", "--", ...LEDGERS], env);
-    return git(cwd, ["write-tree"], env).trim();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  return snapshot(cwd, untracked ?? git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean), LEDGERS);
 }
 
 /**
@@ -629,7 +610,7 @@ function sizeAndWiringWarnings(cwd, change) {
 
 export async function runGate({ cwd: from, base: named, advise = false }) {
   const cwd = topOf(from);
-  const report = { verdict: "ERROR", reason: "", exit_code: EXIT.ERROR, head: null, base: null, base_ref: null, tree: null, dirty: null, rules_from: null, started_at: new Date().toISOString(), node: process.version, checks: [], findings: [], warnings: [], diff: { files: 0, lines: 0 } };
+  const report = { verdict: "ERROR", reason: "", exit_code: EXIT.ERROR, head: null, base: null, base_ref: null, tree: null, dirty: null, rules_from: null, started_at: new Date().toISOString(), node: process.version, checks: [], findings: [], warnings: [], diff: { files: 0, lines: 0, unread: 0 } };
   const finish = (verdict, reason, message) => Object.assign(report, { verdict, reason, exit_code: EXIT[verdict], ...(message ? { message } : {}) });
   try {
     const base = resolveBase(cwd, named);
@@ -640,7 +621,7 @@ export async function runGate({ cwd: from, base: named, advise = false }) {
     Object.assign(report, {
       head: git(cwd, ["rev-parse", "HEAD"]).trim(), base: base.commit, base_ref: base.ref, tree, rules_from: source,
       dirty: git(cwd, ["status", "--porcelain", "--", ":/", ...LEDGERS.map((l) => `:(exclude,top)${l}`)]).trim() !== "",
-      diff: { files: change.files.length, lines: change.added.length },
+      diff: { files: change.files.length, lines: change.added.length, unread: change.unread.size },
     });
     if (config.retired.length) report.warnings.push({ code: "retired-setting", message: `delete these unused settings from gate.json: ${config.retired.join(", ")}` });
 
@@ -723,7 +704,8 @@ function printReport(r) {
     const was = c.base && c.base.total !== null ? `, base ran ${c.base.total - c.base.skipped}` : "";
     console.log(`  ${c.status.padEnd(10)} ${c.id}: ${count}${was}`);
   }
-  console.log(`  scanned ${r.diff.lines} added lines in ${r.diff.files} files; rules from ${r.rules_from}`);
+  const unread = r.diff.unread ? `, ${r.diff.unread} not searched (binary or over 50 MB)` : "";
+  console.log(`  scanned ${r.diff.lines} added lines in ${r.diff.files} files${unread}; rules from ${r.rules_from}`);
   for (const f of r.findings) console.log(`  FINDING ${f.path ? `${f.path}${f.line ? `:${f.line}` : ""} ` : ""}[${f.rule}] ${f.message}\n          fix: ${f.fix}${f.safe_id ? ` If it is known to be harmless, add "${f.safe_id}" to known_safe.` : ""}`);
   for (const w of r.warnings) console.log(`  WARN [${w.code}] ${w.path ? `${w.path}: ` : ""}${w.message}`);
   if (r.message) console.log(`  ${r.message}`);

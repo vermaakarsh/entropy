@@ -117,6 +117,72 @@ describe("a branch is judged by the target branch's rules", () => {
     assert.deepEqual(found(gate(dir)), [["aws-access-key", "sub/yarn.lock"]], "also when git does not know it yet");
   });
 
+  it("finds a key in a file that .gitattributes hides from diffs, and says what it did not search", () => {
+    const dir = repo({ "a.test.mjs": testFile([["a", true]]), "old.lock": `${KEY}\n`, ".gitattributes": "*.lock -diff\n*.dat binary\n*.gen.ts -diff\n" });
+    const seen = () => {
+      const r = gate(dir);
+      return [r.report.findings.map((f) => `${f.rule} ${f.path}:${f.line}${/in history/.test(f.message) ? " before" : ""}`), r.report.diff.unread];
+    };
+    write(dir, "old.lock", `${KEY}\nmore\n`);
+    assert.deepEqual(seen(), [[], 0], "what the base already holds is not new");
+    write(dir, "old.lock", `${KEY}\nmore\n${KEY}x ${KEY}\n`);
+    assert.deepEqual(seen(), [["aws-access-key old.lock:3"], 0]);
+    write(dir, "old.lock", `${KEY}\nmore\n`);
+    write(dir, "api.gen.ts", ["// @ts-", "nocheck\nexport const a = 1;\n"].join(""));
+    commit(dir, "Generate");
+    assert.deepEqual(seen(), [[], 0], "generated code is not held to our style");
+    write(dir, "sub/näme 1.dat", `one\n${KEY}\n`);
+    commit(dir, "Add a file");
+    assert.deepEqual(seen(), [["aws-access-key sub/näme 1.dat:2"], 0]);
+    git(dir, ["rm", "-q", "sub/näme 1.dat"]);
+    commit(dir, "Remove it");
+    assert.deepEqual(seen(), [["aws-access-key sub/näme 1.dat:2 before"], 0]);
+    git(dir, ["reset", "-q", "--hard", "main"]);
+    // Real binary content stays out, committed, untracked or gone again, and is counted.
+    write(dir, "gone.dat", Buffer.from(`\0\n${KEY}\n`));
+    commit(dir, "Add an image");
+    git(dir, ["rm", "-q", "gone.dat"]);
+    write(dir, "kept.png", Buffer.from(`\0\n${KEY}\n`));
+    commit(dir, "Swap it");
+    write(dir, "new.png", Buffer.from(`\0\n${KEY}\n`));
+    assert.deepEqual(seen(), [[], 3]);
+    assert.match(runNode([GATE, "run", "--cwd", dir]).stdout, /scanned \d+ added lines in \d+ files, 3 not searched \(binary or over 50 MB\);/);
+  });
+
+  it("leaves it to git what is binary, also when a path changes from one to the other", () => {
+    const dir = repo({ "a.test.mjs": testFile([["a", true]]), "b.png": Buffer.from("\0\n"), ".gitattributes": "*.dat binary\ngen/** -diff\n" });
+    const found = () => gate(dir).report.findings.map((f) => `${f.path}:${f.line}`);
+    write(dir, "x.dat", Buffer.from("\0\n"));
+    commit(dir, "Binary first");
+    write(dir, "x.dat", `one\n${KEY}\n`);
+    commit(dir, "Then text");
+    assert.deepEqual(found(), ["x.dat:2"]);
+    git(dir, ["reset", "-q", "--hard", "main"]);
+    write(dir, "x.dat", `one\n${KEY}\n`);
+    commit(dir, "Text first");
+    write(dir, "x.dat", Buffer.from("\0\n"));
+    assert.deepEqual(found(), ["x.dat:2"], "binary by now, but the commit still holds the key");
+    git(dir, ["reset", "-q", "--hard", "main"]);
+    unlinkSync(join(dir, "b.png"));
+    symlinkSync("nowhere", join(dir, "b.png"));
+    assert.equal(gate(dir).code, 0, "a link in place of an image");
+    for (let i = 0; i < 3000; i++) write(dir, `gen/${"long-folder-name/".repeat(20)}${i}.txt`, "x\n");
+    write(dir, "gen/last.txt", `${KEY}\n`);
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "Many hidden files"]);
+    assert.deepEqual(found(), ["gen/last.txt:1"]);
+    assert.equal(git(dir, ["status", "--porcelain"]), "");
+  });
+
+  it("reads the files on disk with the user's settings, wherever those are kept", () => {
+    const dir = repo({ "a.test.mjs": testFile([["a", true]]), "k.txt": `one\n${KEY}\nthree\n` });
+    git(dir, ["config", "include.path", "extra.inc"]);
+    write(dir, ".git/extra.inc", "[core]\n\tautocrlf = true\n");
+    write(dir, "k.txt", `one\r\n${KEY}\r\nthree\r\nfour\r\n`);
+    const { report } = gate(dir);
+    assert.deepEqual([report.findings, report.diff.lines], [[], 1], "only the last line is new");
+  });
+
   it("scans committed, uncommitted, untracked and since-removed lines", () => {
     for (const how of ["committed", "uncommitted", "untracked", "removed"]) {
       const dir = repo({ "a.test.mjs": testFile([["a", true]]), "notes.txt": "x\n" });
