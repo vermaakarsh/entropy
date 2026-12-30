@@ -1,142 +1,149 @@
+![entropy: broken tiles drift in from the left, meet one glowing gate, and stand in a clean grid on the right](assets/banner.png)
+
 # entropy
 
-Four engineering skills, and plain programs that hold them.
-Any language, any coding agent. Node `>= 20`, no dependencies, no model needed.
+[![check](https://github.com/vermaakarsh/entropy/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/vermaakarsh/entropy/actions/workflows/check.yml?query=branch%3Amain)
+[![release](https://img.shields.io/github/v/release/vermaakarsh/entropy)](https://github.com/vermaakarsh/entropy/releases/latest)
+[![license](https://img.shields.io/github/license/vermaakarsh/entropy)](LICENSE)
 
-**Status: v0.10 pilot.** The programs are tested. Whether the skill text makes an agent
-work better has not been measured; see [evals/README.md](evals/README.md).
+**Keeps code written by AI agents from slowly falling apart.**
 
-| Skill | Job |
-| --- | --- |
-| [`shape`](skills/shape/SKILL.md) | Ask the owner a few questions, then settle types, states and seams |
-| [`prove`](skills/prove/SKILL.md) | Try to falsify a claim: real use, tests, diagnosis, measured gains |
-| [`vet`](skills/vet/SKILL.md) | Review a pull request in rounds that converge |
-| [`prune`](skills/prune/SKILL.md) | On request only: remove waste, and turn a repeated mistake into a check |
+A **gate** that checks every change before it is merged: plain programs, no AI in them. And four **skills** that
+guide your coding agent while it designs, tests and reviews.
+
+## Where it fits in a pull request
 
 ```mermaid
-flowchart LR
-  A[shape<br/>ask, then design] --> B[build<br/>test first]
-  B --> C{gate.mjs run}
-  C -- fails --> B
-  C -- passes --> D[vet<br/>review the new diff]
-  D -- findings --> B
-  D -- same class returns --> A
-  D -- 3 rounds --> O((owner decides))
-  D -- approved --> M[merge]
-  D -- class seen in 2 changes --> P[prune<br/>make it a check]
-  P -.-> C
+flowchart TD
+  A["You or your agent write the change"] --> B["Gate on your machine"]
+  B -- passes --> C["Open the pull request"]
+  C --> D["Gate in CI"]
+  D -- passes --> E["Review, with the vet skill"]
+  E -- approved --> F["You merge"]
+  B -- fails --> A
+  D -- fails --> A
+  E -- findings --> A
+  classDef entropy fill:#f5a524,stroke:#b45309,color:#1c1917
+  class B,D,E entropy
 ```
 
-## Start (5 minutes)
+The amber steps are entropy's; the rest stays as you know it. The gate compares your branch with the one it will merge into:
 
-**The skills.** In Claude Code:
+| A change that… | Result |
+|---|---|
+| adds a password or key | ❌ fails |
+| runs fewer tests than before, skipped ones counted | ❌ fails, unless a commit says why |
+| has a failing test, lint or build | ❌ fails |
+| turns off a test, lint or type without a reason | ❌ fails |
+| edits the gate's own rules | is still judged by the old ones |
+
+## What it fits
+
+<p>
+<img src="assets/languages.svg" width="410" alt="Languages, out of 8: JavaScript, TypeScript 8, Python 8, Go 8, Rust 7, Java, Kotlin 3, C#, Swift 2, Ruby, PHP 1, Everything else 1">
+<img src="assets/work.svg" width="410" alt="Kinds of work, out of 8: Libraries, command-line tools 8, Backend, APIs 7, Front end 7, Agents, prompts 6, Machine learning code 6, Data notebooks 3, Mobile apps 3, Infrastructure as code 2">
+</p>
+
+Each dot is one of eight things that entropy does there. [The lists behind the dots](docs/details.md#what-it-fits)
+say which. The four skills work with any language.
+
+## Install
+
+You need git and Node 20 or later. There are no other dependencies.
+
+**1. The skills.** In Claude Code:
 
 ```
 /plugin marketplace add vermaakarsh/entropy
 /plugin install entropy@entropy
 ```
 
-In another agent, copy the four folders in `skills/` to where it looks for skills.
+For another agent, copy the four folders in [`skills/`](skills) to where it looks for skills.
 
-**The programs.** Each project gets its own copy, so CI has it too. With the plugin, ask your agent to
-add the entropy gate to the project. Without it:
+**2. The gate,** once in each project. Ask your agent to *add the entropy gate to this project*, or do it yourself
+from the project's folder:
 
-```bash
+```sh
 git clone --depth 1 https://github.com/vermaakarsh/entropy ../entropy
-node ../entropy/scripts/gate.mjs init    # writes .entropy/ and two lines in .gitattributes
-git add .entropy .gitattributes && git commit -m "Add the gate"
+node ../entropy/scripts/gate.mjs init
+git add .entropy .gitattributes
+git commit -m "Add the gate"
+```
+
+Then read `.entropy/gate.json`: `init` finds your tests and linters by itself, and may have missed one. It knows
+JavaScript and TypeScript, Python, Go and Rust. For anything else, write the command in there.
+
+**3. The gate in CI.** Once step 2 is on your main branch, add `.github/workflows/entropy.yml`:
+
+```yaml
+name: entropy
+on: pull_request
+permissions: { contents: read }
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4   # better: pin this to a commit
+        with: { fetch-depth: 0, ref: "${{ github.event.pull_request.head.sha }}" }
+      # Install here what your tests need.
+      - env: { TARGET: "${{ github.base_ref }}" }
+        run: |
+          mkdir -p "$RUNNER_TEMP/judge"
+          git archive "origin/$TARGET" .entropy | tar -x -C "$RUNNER_TEMP/judge"
+          node "$RUNNER_TEMP/judge/.entropy/gate.mjs" run --base "origin/$TARGET"
+```
+
+It runs the main branch's copy of the gate, so a pull request cannot change its own judge. Last, make the check
+`gate` required in the settings of your repository.
+
+## Use
+
+**The gate,** before you open a pull request:
+
+```sh
 node .entropy/gate.mjs run
 ```
 
-Read `gate.json` once: `init` guesses the checks from committed files. Until CI or a hook runs the
-gate, it warns `unwired`.
+This is what it says, shortened, when a change adds a key and drops a test:
 
-Once that has landed, run the **target branch's** copy in CI, so that a branch cannot replace its own judge:
-
-```yaml
-- uses: actions/checkout@v4   # pin this to a commit
-  with: { fetch-depth: 0, ref: "${{ github.event.pull_request.head.sha }}" }
-- env: { TARGET: "${{ github.base_ref }}" }
-  run: |
-    mkdir -p "$RUNNER_TEMP/judge"
-    git archive "origin/$TARGET" .entropy | tar -x -C "$RUNNER_TEMP/judge"
-    node "$RUNNER_TEMP/judge/.entropy/gate.mjs" run --base "origin/$TARGET"
-    node "$RUNNER_TEMP/judge/.entropy/gate.mjs" review --base "origin/$TARGET"   # once you use vet
+```
+  PASS       test: 2 ran, 0 skipped, base ran 3
+  FINDING cart.js:2 [aws-access-key] secret: aws-access-key
+          fix: Remove the value, rotate it, and read it from the environment …
+  FINDING [tests-dropped] test ran 2 tests and skipped 0, the base ran 3 and skipped 0
+          fix: Restore the tests, or say why in a commit line `Tests-Removed: …`
+gate: FAIL (aws-access-key) head=2d6cc6e6b7e2 base=main@f720aeb tree=90133858c3c3
 ```
 
-Then make the check required on your host. A file in a repository cannot do that for you.
-If you have other skill packs, `node scripts/doctor.mjs --dirs <skill folders>`, run in a clone of this
-repository, lists clashes.
+**The skills,** by asking your agent:
 
-## The programs
+| When | Say | It |
+|---|---|---|
+| before you build | *shape this feature* | asks you a few questions, then settles the design |
+| while you build | *prove that this works* | tries to show that it does not, by running it |
+| before you merge | *vet this pull request* | reviews in rounds, and asks you after three |
+| when code piles up | `/entropy:prune` | removes waste, and turns a repeated mistake into a check |
 
-| Command | Answers | Exit codes |
-| --- | --- | --- |
-| `gate.mjs run` | Can this exact tree go to review? | 0 PASS, 1 FAIL, 2 could not decide, 3 a copy of the base is red as well |
-| `gate.mjs review` | Is this exact tree approved, and what is open? | the same |
-| `climb.mjs <spec.json>` | Is this version better? | 0 KEEP, 1 REVERT, 2 INVALID, 3 INCONCLUSIVE |
+## Update and uninstall
 
-What `gate.mjs run` holds, with no setting to turn it off:
-
-- It finds the base and uses the **base's** rules. Rules the branch adds run too.
-- It scans committed, uncommitted and untracked lines, and secrets in any commit on the branch, also in
-  files that `.gitattributes` hides from diffs. It cannot search binary files or those over 50 MB, and
-  says how many there are. A value
-  under a name such as `token` is reported unless it is clearly words, a reference or a version; add a
-  harmless one to `known_safe`. In a lockfile such a name may be a package, so only known key formats
-  count there. What looks like a label is missed: a secret made only of plain words, one
-  in another script such as Chinese or Cyrillic, a token of words with a number set apart
-  (`blue-orange-77`), and 1 in 10 random values of 8 small letters.
-- Fewer tests running than on the base fails, skipped ones included, unless a commit says
-  `Tests-Removed: <reason>`. Then it warns, with the numbers of each suite. It also warns when more
-  tests are skipped than on the base, in whatever way the skip is written. If it cannot count the tests,
-  as with the parsers `exit-code` and `file-count`, it says so. Give each run of a test tool a check of
-  its own: of `pytest a && pytest b` only the first is counted, and of two different tools only one.
-  Node counts a test file with no test in it as one test. Run `unittest` with `-v` on Python 3.11 or
-  later: otherwise a new class that skips itself in `setUpClass` looks like a dropped test.
-- A red check never passes, not even when the base is red too: no program can be sure which failure
-  is the old one. Skip each old failure with a `reason: <why>` on its line, and add that commit line.
-  The suite is then green, and a new failure shows.
-- It runs the tests of a commit named `fix:` on the code before it. If none fails there, or a fix has
-  no test, it warns. It cannot tell a test that misses the fault from one that only a type check
-  would fail, so the reviewer asks.
-- A silenced lint or type, or a mark that turns a test off such as `it.skip`, needs a comment with
-  `reason: <why>` on its line. A secret is never excused that way.
-- The base runs in a private copy with its own `node_modules`, submodules and build folder, and no
-  setting that names your checkout. What `setup` installs with Python goes into an environment of the
-  copy's own, or the `.venv` it makes there. If yours leads out of the copy anyway, as an editable
-  Python install or a package linked from another folder does, it says so and asks for `setup`. A
-  command that writes to a fixed place, such as a database or a global install (`npm -g`,
-  `go install`), still does.
-- The copy lacks what git ignores, such as generated files. If that makes it red, the output shows
-  its error, and `setup` can make what is missing. If the branch removes or replaces a submodule,
-  the gate compares the rest, and warns.
-- If it could not look, the answer is an error, not a pass.
-
-Your own rules go in `gate.json` under `rules`, each with a `bad` and a `good` example. The gate
-refuses a rule that fails its own proof. See [`prune`](skills/prune/SKILL.md).
-
-## Using a model
-
-Nothing here calls one. To hear a second opinion, set `"advisor": ["your-command"]` in `gate.json`
-and run `gate.mjs run --advise`. It gets the report as JSON on stdin and its words are printed under
-the result. It cannot change the result. Findings written by a model go through
-`gate.mjs review --record`, which refuses a blocker without proof. [`vet`](skills/vet/SKILL.md) has a
-table of which kind of model should read what, and how deeply.
-
-## Not covered
-
-Requirements interviews beyond one round, tickets, deployment, rollback and monitoring. The gate reads
-added lines and test results; it cannot see a weakened assertion or a wrong design. That is `vet`'s job.
-`review` keeps count of who said what. It cannot prove that a named reviewer really looked.
-
-## Work on this repo
+**Update** the skills with `/plugin marketplace update entropy` and `/plugin update entropy@entropy`. Then update the
+gate in each project. Your `gate.json` stays as it is:
 
 ```bash
-npm test
-node scripts/check-skills.mjs
-node scripts/gate.mjs run
+git -C ../entropy pull
+cp ../entropy/scripts/{gate,rules,review,climb}.mjs .entropy/
+git commit -m "Update the gate" .entropy
 ```
 
-[CANON.md](CANON.md) lists the rules and what holds each. [SCOPE.md](SCOPE.md) says what stays out.
-[SOURCES.md](SOURCES.md) says where the ideas came from. MIT, see [LICENSE](LICENSE).
+CI uses the new gate once that is on your main branch.
+
+**Uninstall** with `/plugin uninstall entropy@entropy`. In a project, delete `.entropy/`, its workflow, and its lines
+in `.gitattributes`.
+
+This is an early version, tested on macOS and Linux but not on Windows. The programs are tested; whether the skills
+make an agent work better has [not been measured yet](evals/README.md).
+
+[How it decides, what gets past it, and all details](docs/details.md) ·
+[Releases](https://github.com/vermaakarsh/entropy/releases) · [Questions and ideas](https://github.com/vermaakarsh/entropy/issues) ·
+[Contributing](CONTRIBUTING.md) ·
+[Security](SECURITY.md) · [MIT licence](LICENSE)

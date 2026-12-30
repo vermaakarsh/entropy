@@ -33,6 +33,10 @@ jobs:
               repo: context.repo.repo,
               pull_number: pulls[0].number,
             });
+            if (pr.data.base.ref !== "dev") {
+              core.info("only pull requests against dev merge by themselves; main gets releases");
+              return;
+            }
             if (pr.data.head.repo.full_name !== pr.data.base.repo.full_name) {
               core.info("fork pull request: auto-merge disabled");
               return;
