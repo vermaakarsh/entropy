@@ -257,9 +257,10 @@ export function parseOutput(check, ran, root) {
   }
 }
 
-export async function runCheck(check, config, cwd, env) {
+/** Runs one check. What it printed goes into `keep`, for a caller that wants to read it. */
+export async function runCheck(check, config, cwd, env, keep = {}) {
   const started = Date.now();
-  const ran = await runArgv(check.argv, { cwd, env, timeoutMs: check.timeout_ms || config.timeouts?.default_ms });
+  const ran = Object.assign(keep, await runArgv(check.argv, { cwd, env, timeoutMs: check.timeout_ms || config.timeouts?.default_ms }));
   const result = { id: check.id, kind: check.kind, argv: check.argv, duration_ms: Date.now() - started };
   const tail = () => `${ran.stdout}\n${ran.stderr}`.trim().split("\n").slice(-6).join("\n");
   const none = { total: 0, skipped: 0 };

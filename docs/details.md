@@ -125,7 +125,8 @@ involved, and it cannot fail a change: some bugs make no difference, and only a 
 - **What it leaves alone.** Tests, generated files, text, comments, lines that log, wait or size something, and lines that
   delete, stop or start things. A file that is a link, or has lines of over 2,000 characters, is named and not tried.
 - **When it knows better than to answer.** A bug that keeps the code from building counts as neither noticed nor missed.
-  Where nothing can check that, as for `.tsx`, it goes by the error that your tools print.
+  To tell the two apart, it first puts nonsense into the file, and trusts only a build check, or words such as
+  `SyntaxError` in the output, that tells it so. If neither does, no bug in that file counts as noticed.
   If no test ever reads a file, it says so once. If the tests are red without a bug, before or after, the result is an error.
 - **Take care.** Your tests run with broken code. If they reach a real database, a real account or files outside the
   project, a planted bug reaches them too. Point them at something disposable first.

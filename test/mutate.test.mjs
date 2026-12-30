@@ -121,6 +121,30 @@ describe("mutate plants bugs that tests should notice", () => {
     assert.deepEqual(planted("a.ts", "  const v = (a && b) ?? c;"), ["  const v = (a && b) || c;"]);
   });
 
+  it("calls nothing noticed where nobody can tell a broken build from a failed test", () => {
+    const dir = repo(SRC, null);
+    write(dir, "src/age.tsx", "export function adult(a?: number, b?: number): boolean {\n  const same = a === b;\n  return same;\n}\n");
+    unlinkSync(join(dir, "src/age.js"));
+    const runner = (words) => write(dir, "run.mjs", `import { readFileSync } from "node:fs";\nconsole.log(${JSON.stringify(words)});\nprocess.exit(/a === b[^\\]]*$/.test(readFileSync("src/age.tsx", "utf8")) ? 0 : 1);\n`);
+    // One runner never says why it is red. The other always speaks of syntax errors, also when all is well.
+    for (const words of ["red", "how we handle a SyntaxError"]) {
+      runner(words);
+      const r = mutate(dir, "--", "node", "run.mjs");
+      assert.deepEqual([r.report.planted, r.report.unclear, r.report.noticed], [1, 1, 0], r.text);
+    }
+  });
+
+  it("believes a test that fails with a SyntaxError of its own, but not one that did not compile", () => {
+    const dir = repo('export function adult(text) {\n  if (text === "") throw new SyntaxError("empty");\n  return text;\n}\n', 'it("reads", () => { assert.equal(adult("x"), "x"); assert.throws(() => adult(""), SyntaxError); });');
+    assert.deepEqual([mutate(dir).report.noticed, mutate(dir).report.unclear], [1, 0]);
+    // The types are wrong, though the file parses. A runner that checks types says so.
+    write(dir, "src/age.ts", "export function limit(a: number) {\n  return a >= 18;\n}\n");
+    unlinkSync(join(dir, "src/age.js"));
+    write(dir, "run.mjs", 'import { readFileSync } from "node:fs";\nif (/a >= 18[^\\]]*$/.test(readFileSync("src/age.ts", "utf8"))) process.exit(0);\nconsole.error("src/age.ts(2,3): error TS2322: no");\nprocess.exit(1);\n');
+    const typed = mutate(dir, "--", "node", "run.mjs");
+    assert.deepEqual([typed.report.planted, typed.report.unclear], [1, 1], typed.text);
+  });
+
   it("takes a command whose tests it cannot count", () => {
     const dir = repo(SRC, 'it("adult", () => assert.equal(adult(30), true));');
     const r = mutate(dir, "--", "node", "-e", 'import("./src/age.js").then((m) => process.exit(m.adult(18) ? 0 : 1))');
@@ -278,17 +302,18 @@ describe("each language gets its own slips", () => {
     assert.deepEqual(mutate(dir).report.missed.map((m) => m.now), ["return n > 1 && n > 1"]);
   });
 
-  for (const at of ["", "svc/"]) it(`does not count a bug that keeps Go from building as noticed, ${at ? "below the top" : "at the top"}`, { skip: spawnSync("go", ["version"]).error && "go is not installed" }, () => {
+  const places = { "at the top": { at: "" }, "below the top": { at: "svc/", argv: ["go", "-C", "svc", "test", "-json", "./..."] }, "in a file with a build tag": { at: "", tag: "//go:build slow\n\n", argv: ["go", "test", "-json", "-tags", "slow", "./..."] } };
+  for (const [place, { at, argv, tag = "" }] of Object.entries(places)) it(`does not count a bug that keeps Go from building as noticed, ${place}`, { skip: spawnSync("go", ["version"]).error && "go is not installed" }, () => {
     const dir = tmpDir("mu-go-");
     write(dir, `${at}go.mod`, "module a\n\ngo 1.21\n");
     write(dir, `${at}ok/ok_test.go`, 'package ok\n\nimport "testing"\n\nfunc TestOk(t *testing.T) {}\n');
-    write(dir, `${at}a_test.go`, 'package a\n\nimport "testing"\n\nfunc TestLast(t *testing.T) {\n\tif Last([]int{1, 2}) != 2 {\n\t\tt.Fatal()\n\t}\n}\n');
+    write(dir, `${at}a_test.go`, `${tag}package a\n\nimport "testing"\n\nfunc TestLast(t *testing.T) {\n\tif Last([]int{1, 2}) != 2 {\n\t\tt.Fatal()\n\t}\n}\n`);
     initGit(dir);
     git(dir, ["branch", "-M", "main"]);
     // Without the call, the import is unused, and Go refuses that. Other packages still run and pass.
-    write(dir, `${at}a.go`, 'package a\n\nimport "sort"\n\nfunc Last(list []int) int {\n\tsort.Ints(list)\n\treturn list[len(list)-1]\n}\n');
-    if (!at) runNode([GATE, "init", "--cwd", dir]);
-    else write(dir, ".entropy/gate.json", JSON.stringify({ version: 1, checks: [{ id: "go", kind: "test", argv: ["go", "-C", "svc", "test", "-json", "./..."], parser: "go-test-json" }] }));
+    write(dir, `${at}a.go`, `${tag}package a\n\nimport "sort"\n\nfunc Last(list []int) int {\n\tsort.Ints(list)\n\treturn list[len(list)-1]\n}\n`);
+    if (!argv) runNode([GATE, "init", "--cwd", dir]);
+    else write(dir, ".entropy/gate.json", JSON.stringify({ version: 1, checks: [{ id: "go", kind: "test", argv, parser: "go-test-json" }] }));
     const r = mutate(dir);
     assert.deepEqual([r.code, r.report.planted, r.report.unclear, r.report.noticed], [0, 1, 1, 0], r.text);
   });
@@ -298,7 +323,7 @@ describe("what mutate leaves alone", () => {
 
   it("changes code, not text, comments or patterns", () => {
     assert.equal(codeOnly("a.js", 'x("a >= b") // c && d').replace(/\x01+/g, "~"), "x(~) ~");
-    for (const [path, text] of [["a.js", 'const s = "a >= b && c";'], ["a.js", "// a >= b"], ["a.js", "const s = `a >= ${b} && c`;"], ["a.js", "const r = /a && b/;"], ["a.py", "s = 'a >= b and c'"], ["a.py", "# a >= b"], ["a.go", "s := `a >= b && c`"], ["a.rs", 'let s = r#"a >= "b" && c"#;']]) assert.deepEqual(planted(path, text), [], text);
+    for (const [path, text] of [["a.js", 'const s = "a >= b && c";'], ["a.js", "// a >= b"], ["a.tsx", "<Row x={1} /> {/* a >= b */}"], ["a.js", "const s = `a >= ${b} && c`;"], ["a.js", "const r = /a && b/;"], ["a.py", "s = 'a >= b and c'"], ["a.py", "# a >= b"], ["a.go", "s := `a >= b && c`"], ["a.rs", 'let s = r#"a >= "b" && c"#;']]) assert.deepEqual(planted(path, text), [], text);
     const doc = '"""a >= b\nand c >= d\n"""\n';
     assert.deepEqual(plan([row("a.py", "and c >= d", 2)], () => doc, 20).bugs, [], "a docstring over several lines");
   });

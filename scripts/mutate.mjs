@@ -61,7 +61,7 @@ const EQUAL = [swap(/(?<=\S )==(?= )/, "!="), swap(/(?<=\S )!=(?= )/, "==")];
 const LANGUAGES = [
   {
     files: /\.[cm]?[jt]sx?$/,
-    text: new RegExp(String.raw`${C_COMMENT}|${QUOTED}|'(?:\\[^]|[^'\\\n])*'|\`(?:\\[^]|[^\`\\])*\`|(?<=[=(,:[!&|?{};>]\s{0,9}|\breturn )\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[a-z]*`, "g"),
+    text: new RegExp(String.raw`${C_COMMENT}|${QUOTED}|'(?:\\[^]|[^'\\\n])*'|\`(?:\\[^]|[^\`\\])*\`|(?<=[=(,:[!&|?{};>]\s{0,9}|\breturn )\/(?![*/>])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[a-z]*`, "g"),
     // Node reads types from 22.13 on. Where it cannot, NO_BUILD has to do.
     builds: (file) => (/ts$/.test(file) ? [process.execPath, "-e", "require('node:module').stripTypeScriptTypes(require('node:fs').readFileSync(process.argv[1], 'utf8'))", file] : [process.execPath, "--check", file]),
     slips: [
@@ -112,8 +112,10 @@ const LANGUAGES = [
     ],
   },
 ];
-// What compilers and test tools say when a file does not even load. Asked only where nothing can check that.
-const NO_BUILD = /SyntaxError|ERR_INVALID_TYPESCRIPT|error TS\d|Transform(?: failed|Error)|Unexpected token|could not compile|build failed/i;
+// What compilers and test tools say when a file does not even load. A program may throw a SyntaxError of its
+// own, so where a build check has shown that the file parses, only the words of compilers count.
+const NO_COMPILE = /error TS\d|could not compile|build failed/i;
+const NO_BUILD = new RegExp(`${NO_COMPILE.source}|SyntaxError|ERR_INVALID_TYPESCRIPT|Transform(?: failed|Error)|Unexpected token`, "i");
 const languageOf = (path) => LANGUAGES.find((l) => l.files.test(path));
 
 // Lines that only report, wait or size something are not worth a test. Lines that delete or stop things must
@@ -162,17 +164,19 @@ function testsOf(config, command) {
   return command.length ? [{ ...checks[0], id: "tests", kind: "test", argv: command, parser: checks[0]?.parser ?? "exit-code" }] : checks;
 }
 
-/** Run all tests on the copy as it is: "green", "red", "slow", or "unclear" if nothing could run. */
+/** Run all tests on the copy as it is: "green", "red", "slow", or "unclear" if nothing could run. With what the last one printed. */
 async function ask(tests, config, dir, env, timeout) {
+  let printed = "";
   for (const test of tests) {
-    const ran = await runCheck({ ...test, ...(timeout ? { timeout_ms: timeout } : {}) }, config, dir, env);
+    const keep = {};
+    const ran = await runCheck({ ...test, ...(timeout ? { timeout_ms: timeout } : {}) }, config, dir, env, keep);
+    printed = `${keep.stdout}\n${keep.stderr}`;
     if (ran.status === "PASS") continue;
-    if (ran.status === "TIMEOUT") return { is: "slow", ran };
+    if (ran.status === "TIMEOUT") return { is: "slow", ran, printed };
     // Tests that all vanish at once did not judge the bug: the code did not load.
-    if (ran.status === "ERROR" || ran.total === 0) return { is: "unclear", ran };
-    return { is: "red", ran };
+    return { is: ran.status === "ERROR" || ran.total === 0 ? "unclear" : "red", ran, printed };
   }
-  return { is: "green" };
+  return { is: "green", printed };
 }
 
 const works = (argv, cwd, env) => {
@@ -209,11 +213,13 @@ async function tryBug(bug, { dir, look }) {
 }
 
 /**
- * How to look at a bug in one file of the copy: does the code still build, and what do the tests say?
- * A build command that fails on the code as it is cannot tell. Then the words of the tests have to.
+ * How to look at a bug in one file of the copy. A red test counts as noticed only if something here has
+ * shown that it can tell nonsense in that very file from a test that fails: the build, or the words that
+ * the tests print. A build that leaves the file out, or runs in the wrong folder, does not know.
  */
-function looker({ dir, env, tests, config, timeout }) {
-  const able = new Map();
+function looker({ dir, env, tests, config, timeout, calm }) {
+  const built = new Map();
+  const told = new Map();
   const run = () => ask(tests, config, dir, env, timeout);
   const build = (path) => {
     const { builds, top } = languageOf(path);
@@ -221,13 +227,24 @@ function looker({ dir, env, tests, config, timeout }) {
     while (top && at !== dir && !existsSync(join(at, top))) at = dirname(at);
     return works(builds(join(dir, path)), top ? at : dir, env);
   };
+  const says = (words, { printed }) => words.test(printed) && !words.test(calm);
   return {
     run,
-    prepare: (path) => able.set(path, build(path)),
+    /** Fill the file with nonsense once. Returns whether any test reads it. */
+    prove: async (path) => {
+      const clean = build(path);
+      return meanwhile(join(dir, path), (whole) => `${whole}\n)]}\n`, async () => {
+        const seen = await run();
+        built.set(path, clean && !build(path));
+        told.set(path, says(NO_BUILD, seen));
+        return seen.is !== "green";
+      });
+    },
     look: async (path) => {
-      if (able.get(path) && !build(path)) return "unclear";
-      const { is, ran } = await run();
-      return is === "red" && !able.get(path) && NO_BUILD.test(`${ran.tail} ${ran.says}`) ? "unclear" : is;
+      if (built.get(path) && !build(path)) return "unclear";
+      const seen = await run();
+      const broken = built.get(path) ? says(NO_COMPILE, seen) : !told.get(path) || says(NO_BUILD, seen);
+      return seen.is === "red" && broken ? "unclear" : seen.is;
     },
   };
 }
@@ -272,7 +289,7 @@ export async function runMutate({ cwd: from, base: named, command = [], max = MA
       first = await ask(tests, config, dir, env);
     }
     if (first.is !== "green") throw bad(first.ran.reason === "tool_missing" ? "tool_missing" : "tests_red", `without any bug the tests are not green: ${first.ran.says || first.ran.tail || first.ran.reason}`);
-    const { run, prepare, look } = looker({ dir, env, tests, config, timeout: Math.max(10_000, 5 * (Date.now() - clean)) });
+    const { run, prove, look } = looker({ dir, env, tests, config, timeout: Math.max(10_000, 5 * (Date.now() - clean)), calm: first.printed });
     const seen = new Set();
     for (const [i, bug] of bugs.entries()) {
       if (Date.now() - started > minutes * 60_000) {
@@ -284,10 +301,7 @@ export async function runMutate({ cwd: from, base: named, command = [], max = MA
       if (realpathSync(file) !== file) throw bad("copy_differs", `${bug.path} leads elsewhere in the copy`);
       if (!seen.has(bug.path)) {
         seen.add(bug.path);
-        prepare(bug.path);
-        // If the tests stay green although the file is nonsense, none of them ever reads it.
-        const nonsense = await meanwhile(file, (whole) => `${whole}\n)]}\n`, run);
-        if (nonsense.is === "green") report.unloaded.push(bug.path);
+        if (!(await prove(bug.path))) report.unloaded.push(bug.path);
       }
       if (report.unloaded.includes(bug.path)) continue; // One line about the file says it all.
       const { is, way } = await tryBug(bug, { dir, look });
@@ -323,6 +337,6 @@ function print(r) {
   for (const path of r.unloaded) console.log(`  NOT LOADED ${path}  no test reads this file, so no bug in it can be noticed`);
   for (const { path, why } of r.skipped) console.log(`  NOT TRIED ${path}  ${why}`);
   if (!r.planted && !r.unloaded.length) return console.log("mutate: this change adds no line that it knows how to break");
-  const rest = [r.unclear && `${r.unclear} say nothing, since the code did not build`, r.left && `${r.left} more lines were not tried`].filter(Boolean).map((t) => `, ${t}`).join("");
+  const rest = [r.unclear && `${r.unclear} say nothing, since the code may not have built`, r.left && `${r.left} more lines were not tried`].filter(Boolean).map((t) => `, ${t}`).join("");
   console.log(`mutate: ${r.noticed} of ${r.planted - r.unclear} bugs noticed${rest}, in ${r.seconds}s head=${r.head.slice(0, 12)} tree=${r.tree.slice(0, 12)}`);
 }
