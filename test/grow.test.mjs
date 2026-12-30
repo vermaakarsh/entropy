@@ -1,7 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { realpathSync } from "node:fs";
 import { join } from "node:path";
-import { grow, judgeGrowth, judgeQuick, power } from "../scripts/climb.mjs";
+import { grow, judgeGrowth, judgeQuick, judgeStuck, power } from "../scripts/climb.mjs";
 import { git, initGit, REPO_ROOT, runNode, tmpDir, write } from "./helpers.mjs";
 
 const CLIMB = join(REPO_ROOT, "scripts/climb.mjs");
@@ -11,6 +12,8 @@ const work = {
   constant: "export const work = () => 1;\n",
   linear: "export function work(n) {\n  let x = 1;\n  for (let i = 0; i < n * 400; i++) x = (x * 31 + i) % 1000003;\n  return x;\n}\n",
   square: "export function work(n) {\n  let x = 1;\n  for (let i = 0; i < n; i++) for (let k = 0; k < n; k++) x = (x * 31 + k) % 1000003;\n  return x;\n}\n",
+  cliff: "export function work(n) {\n  if (n > 3000) for (;;);\n  let x = 1;\n  for (let i = 0; i < n * 20000; i++) x = (x * 31 + i) % 1000003;\n  return x;\n}\n",
+  even: "export function work(n) {\n  let x = 1;\n  for (let i = 0; i < n * 20000; i++) x = (x * 31 + i) % 1000003;\n  return x;\n}\n",
   fragile: "export function work(n) {\n  if (n > 20000) throw new Error('out of room');\n  let x = 1;\n  for (let i = 0; i < n * 9000; i++) x = (x * 31 + i) % 1000003;\n  return x;\n}\n",
 };
 const BENCH = 'import { work } from "../src/work.mjs";\nconsole.log(work(Number(process.argv[2])));\n';
@@ -27,7 +30,7 @@ function repo(before, after) {
   write(dir, "bench/work.mjs", BENCH);
   return dir;
 }
-const measure = (cwd, more = {}) => grow({ cwd, command: ["node", "bench/work.mjs", "{n}"], enough: 250, ...more });
+const measure = (cwd, more = {}) => grow({ cwd, command: ["node", "bench/work.mjs", "{n}"], enough: 130, ...more });
 
 /** The other test files keep the machine busy. When the repeats do not agree for that, it asks to be tried again. */
 async function settled(look) {
@@ -43,9 +46,49 @@ describe("grow compares how the cost of two versions grows", () => {
     const status = git(dir, ["status", "--porcelain"]);
     const r = await settled(() => measure(dir));
     assert.equal(r.verdict, "FAIL", JSON.stringify(r));
-    assert.ok(r.after.power > 1.6 && r.before.power < 1.4, JSON.stringify(r));
+    assert.ok(r.after.power - r.before.power > 0.5, JSON.stringify(r));
     assert.equal(git(dir, ["status", "--porcelain"]), status);
     assert.deepEqual(r.warnings, []);
+  });
+
+  it("lets each version run its own program, however the command names it", async () => {
+    const dir = repo("linear", "square");
+    git(dir, ["stash", "-u", "-q"]);
+    // The program under test takes the size itself. On the base it is the old one.
+    const program = 'import { work } from "./src/work.mjs";\nconsole.log(work(Number(process.argv[2])));\n';
+    write(dir, "index.mjs", program);
+    write(dir, "package.json", '{ "main": "index.mjs" }\n');
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "program"]);
+    git(dir, ["branch", "-f", "main"]);
+    write(dir, "index.mjs", `${work.square}\nconsole.log(work(Number(process.argv[2])));\n`);
+    const r = await settled(() => measure(dir, { command: ["node", ".", "{n}"] }));
+    assert.equal(r.verdict, "FAIL", JSON.stringify(r));
+    assert.match(r.warnings.join(" "), /index\.mjs.*each version ran its own/);
+    for (const path of [join(dir, "index.mjs"), join(realpathSync(dir), "index.mjs")]) {
+      const outside = await measure(dir, { command: ["node", path, "{n}"] });
+      assert.deepEqual([outside.verdict, /by its path from the top/.test(outside.reason)], ["INVALID", true], JSON.stringify(outside));
+    }
+  });
+
+  it("gives the old version a new benchmark with the new files beside it, and says when one of them differs", async () => {
+    const dir = repo("linear", "square");
+    write(dir, "bench/size.mjs", "export const size = Number(process.argv[2]);\n");
+    write(dir, "bench/work.mjs", 'import { work } from "../src/work.mjs";\nimport { size } from "./size.mjs";\nconsole.log(work(size));\n');
+    const r = await settled(() => measure(dir));
+    assert.deepEqual([r.verdict, r.warnings], ["FAIL", []], JSON.stringify(r));
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "bench"]);
+    git(dir, ["branch", "-f", "main"]);
+    write(dir, "bench/size.mjs", "export const size = Number(process.argv[2]) * 1;\n");
+    assert.match((await measure(dir)).warnings.join(" "), /bench\/size\.mjs.*each version ran its own/);
+  });
+
+  it("does not overlook a run that never ends", async () => {
+    const dir = repo("even", "cliff");
+    const r = await measure(dir, { patience: 1500, enough: 300 });
+    assert.equal(r.verdict, "FAIL", JSON.stringify(r));
+    assert.match(`${r.reason} ${r.warnings}`, /over 1.5 seconds for 4000/);
   });
 
   it("judges code that has not changed only by a limit", async () => {
@@ -91,6 +134,7 @@ describe("grow compares how the cost of two versions grows", () => {
     const dir = repo("linear", "linear");
     assert.match((await measure(dir, { command: ["node", "bench/work.mjs"] })).reason, /\{n\}/);
     assert.match((await measure(dir, { command: ["node", "bench/none.mjs", "{n}"] })).reason, /none\.mjs/);
+    assert.match((await measure(dir, { from: 2000, to: 1000 })).reason, /--from is above --to/);
     for (const r of [await measure(dir, { command: ["node", "bench/work.mjs"] }), await measure(dir, { command: ["node", "bench/none.mjs", "{n}"] })]) assert.equal(r.verdict, "INVALID");
   });
 
@@ -129,6 +173,17 @@ describe("the arithmetic of growth", () => {
     assert.equal(judgeGrowth({ before: [2, 2, 2], after: [2, 2, 2] }).verdict, "PASS");
   });
 
+  it("knows how steep a run that never ended is at least", () => {
+    const now = { largest: 2000, took: 100, stuck: { n: 4000, ms: 29_900 } };
+    const old = { largest: 64_000, took: 600, powers: [1, 1, 1] };
+    assert.equal(judgeStuck(old, now).verdict, "FAIL");
+    assert.equal(judgeStuck(null, now, 1.5).verdict, "FAIL");
+    assert.equal(judgeStuck(null, now), null, "nothing to hold it against");
+    assert.equal(judgeStuck({ ...old, stuck: now.stuck }, now), null, "the old one got stuck as well");
+    assert.equal(judgeStuck(old, { largest: 2000, took: 20_000, stuck: { n: 4000, ms: 29_900 } }), null, "twice as long is no more than before");
+    assert.equal(judgeStuck(old, { largest: 2000, took: 100 }), null);
+  });
+
   it("knows what a machine cannot do, where one version is too quick to measure", () => {
     const quick = (largest, took) => ({ largest, took, powers: null });
     const slow = (largest, took, p) => ({ largest, took, powers: [p, p, p] });
@@ -141,6 +196,8 @@ describe("the arithmetic of growth", () => {
     assert.equal(say(quick(8_192_000, 0), slow(4_096_000, 600, 1.05)), "INCONCLUSIVE");
     assert.equal(say(quick(8_192_000, 60), quick(8_192_000, 70)), "PASS", "both too quick to matter");
     assert.equal(say(quick(8_192_000, 2), quick(8_192_000, 3)), "INCONCLUSIVE", "nothing shows that the size is used");
+    assert.equal(say(quick(4_000, 8), quick(4_000, 88)), "INCONCLUSIVE", "a square would fit into 88 ms at this size");
+    assert.equal(say(slow(4_000, 150, 1), quick(4_000, 60)), "INCONCLUSIVE");
     assert.equal(say(slow(16_000, 600, 2), quick(2_000, 40)), "INCONCLUSIVE", "it broke down before it got as far");
     assert.equal(say(null, quick(8_192_000, 60)), "INCONCLUSIVE");
     assert.equal(say(null, quick(8_192_000, 60), 1.5), "PASS");

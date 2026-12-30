@@ -142,9 +142,12 @@ takes half a second longer than one of size 1, or 10 million is reached. It does
 your files as they are now, committed or not, and in turns.
 
 - **What you write.** A small program that makes an input of the size it is given, and does the work once. It has to work
-  from size 1 on. It may be new: the old version gets the same one. Name it by its path, so that it can be copied.
+  from size 1 on. Keep it in a folder of its own, such as `bench/`, and name it by its path. If it is new, the old
+  version gets it, with the new files beside it. What both versions have stays as it is in each: name your program itself,
+  and the old one runs on the one side and the new one on the other. It says which files differed.
 - **What fails.** If twice the input took twice as long, and now takes over 2.8 times as long, the change fails. All
-  three repeats have to agree, or the answer is INCONCLUSIVE.
+  three repeats have to agree, or the answer is INCONCLUSIVE. A run of over 30 seconds fails as well, if the old version
+  handled that size in a moment.
 - **New code** has no earlier version. Name a limit then: `--at-most 1.5` allows sorting, and no loop within a loop.
 - **Too quick to measure.** A processor does at most some ten steps in a billionth of a second. Whoever handles 8 million
   items in 60 ms has no room for a square, and that is enough to compare with.
