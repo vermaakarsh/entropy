@@ -1,9 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { codeOnly, plan } from "../scripts/mutate.mjs";
 import { git, initGit, REPO_ROOT, runNode, tmpDir, write } from "./helpers.mjs";
 
@@ -83,10 +83,65 @@ describe("mutate plants bugs that tests should notice", () => {
     assert.ok(Date.now() - started < 60_000);
   });
 
-  it("does not call a bug noticed because the code no longer loads", () => {
+  it("never writes through a link that leads out of the copy", () => {
     const dir = repo(SRC, 'it("adult", () => assert.equal(adult(30), true));');
+    const outside = join(tmpDir("mu-out-"), "age.js");
+    writeFileSync(outside, SRC);
+    // The test tells whether the file it was given ever changed.
+    write(dir, "age.test.js", `import { it } from "node:test";\nimport assert from "node:assert/strict";\nimport { appendFileSync, readFileSync } from "node:fs";\nit("reads it", () => appendFileSync(${JSON.stringify(`${outside}.log`)}, readFileSync(${JSON.stringify(outside)}, "utf8")));\n`);
+    unlinkSync(join(dir, "src/age.js"));
+    symlinkSync(outside, join(dir, "src/age.js"));
+    mkdirSync(join(dir, "far"));
+    symlinkSync(dirname(outside), join(dir, "far/lib"));
+    write(dir, "src/own.js", SRC); // Something to try, so that the tests run at all.
     const r = mutate(dir);
-    assert.equal(r.report.broken, 0, r.text);
+    assert.equal(r.code, 0, r.text);
+    assert.deepEqual([r.report.planted, r.report.skipped.map((s) => s.path), r.report.unloaded], [0, ["src/age.js"], ["src/own.js"]], r.text);
+    assert.equal(readFileSync(`${outside}.log`, "utf8").replaceAll(SRC, ""), "", "it was written to");
+    assert.equal(readFileSync(outside, "utf8"), SRC);
+  });
+
+  it("reads a file with Windows line endings", () => {
+    const dir = repo(SRC, 'it("adult", () => assert.equal(adult(30), true));');
+    write(dir, ".gitattributes", "* -text\n");
+    write(dir, "src/age.js", SRC.replaceAll("\n", "\r\n"));
+    const r = mutate(dir);
+    assert.deepEqual(r.report.missed?.map((m) => [m.line, m.now]), [[2, "return age > 18;"]], r.text);
+  });
+
+  it("counts a bug that keeps the code from building as neither noticed nor missed", () => {
+    const dir = repo(SRC, null);
+    write(dir, "src/age.tsx", "export function adult(a?: number, b?: number): boolean {\n  const same = a === b;\n  return same;\n}\n");
+    unlinkSync(join(dir, "src/age.js"));
+    // Only this runner's own words tell that a TypeScript file did not load.
+    write(dir, "run.mjs", 'import { readFileSync } from "node:fs";\nif (/a === b[^\\]]*$/.test(readFileSync("src/age.tsx", "utf8"))) process.exit(0);\nconsole.error("src/age.tsx(2,3): error TS2322: no");\nprocess.exit(1);\n');
+    const r = mutate(dir, "--", "node", "run.mjs");
+    assert.deepEqual([r.report.planted, r.report.unclear, r.report.noticed], [1, 1, 0], r.text);
+    assert.deepEqual(planted("a.ts", "  const v = a ?? b ?? c;"), [], "with || beside ?? it does not parse");
+    assert.deepEqual(planted("a.ts", "  const v = (a && b) ?? c;"), ["  const v = (a && b) || c;"]);
+  });
+
+  it("takes a command whose tests it cannot count", () => {
+    const dir = repo(SRC, 'it("adult", () => assert.equal(adult(30), true));');
+    const r = mutate(dir, "--", "node", "-e", 'import("./src/age.js").then((m) => process.exit(m.adult(18) ? 0 : 1))');
+    assert.deepEqual([r.code, r.report.noticed, r.report.missed], [0, 1, []], r.text);
+  });
+
+  it("says why it leaves a file alone, and when there is nothing to run", () => {
+    const dir = repo(SRC, 'it("adult", () => assert.equal(adult(30), true));');
+    write(dir, "src/min.js", `const a = ${"b >= c && ".repeat(400)}d;\n`);
+    const r = mutate(dir);
+    assert.deepEqual(r.report.skipped.map((s) => s.path), ["src/min.js"], r.text);
+    assert.equal(r.report.planted, 1);
+    const none = repo(SRC, null, { config: { version: 1, checks: [{ id: "lint", kind: "command", argv: ["true"], parser: "exit-code" }] } });
+    assert.equal(mutate(none).report.reason, "no_tests");
+  });
+
+  it("stops when the copy does not hold the same line", () => {
+    const dir = repo(SRC, 'it("adult", () => assert.equal(adult(30), true));');
+    write(dir, ".gitattributes", "*.js ident\n");
+    write(dir, "src/age.js", SRC.replace("18;", "18; // $Id$"));
+    assert.equal(mutate(dir).report.reason, "copy_differs");
   });
 
   it("says when results cannot be trusted, since the tests end red without a bug", () => {
@@ -208,22 +263,34 @@ describe("each language gets its own slips", () => {
       assert.deepEqual(weak.report.missed.map((m) => [m.path, m.from, m.to]), [[path, ">=", ">"]], weak.text);
       write(dir, strong[0], files[strong[0]].replace(strong[1], strong[2]));
       const good = mutate(dir);
-      assert.deepEqual([good.report.missed, good.report.noticed, good.report.broken], [[], 1, 0], good.text);
+      assert.deepEqual([good.report.missed, good.report.noticed, good.report.unclear], [[], 1, 0], good.text);
     });
   }
 
-  it("does not count a bug that keeps Go from building as noticed", { skip: spawnSync("go", ["version"]).error && "go is not installed" }, () => {
+  it("plants a bug in Go that compiles, though go vet would refuse it", { skip: spawnSync("go", ["version"]).error && "go is not installed" }, () => {
     const dir = tmpDir("mu-go-");
     write(dir, "go.mod", "module a\n\ngo 1.21\n");
-    write(dir, "ok/ok_test.go", 'package ok\n\nimport "testing"\n\nfunc TestOk(t *testing.T) {}\n');
-    write(dir, "a_test.go", 'package a\n\nimport "testing"\n\nfunc TestLast(t *testing.T) {\n\tif Last([]int{1, 2}) != 2 {\n\t\tt.Fatal()\n\t}\n}\n');
+    write(dir, "a_test.go", 'package a\n\nimport "testing"\n\nfunc TestBig(t *testing.T) {\n\tif !Big(5) {\n\t\tt.Fatal()\n\t}\n}\n');
+    initGit(dir);
+    git(dir, ["branch", "-M", "main"]);
+    write(dir, "a.go", "package a\n\nfunc Big(n int) bool {\n\treturn n >= 1 && n > 1\n}\n");
+    runNode([GATE, "init", "--cwd", dir]);
+    assert.deepEqual(mutate(dir).report.missed.map((m) => m.now), ["return n > 1 && n > 1"]);
+  });
+
+  for (const at of ["", "svc/"]) it(`does not count a bug that keeps Go from building as noticed, ${at ? "below the top" : "at the top"}`, { skip: spawnSync("go", ["version"]).error && "go is not installed" }, () => {
+    const dir = tmpDir("mu-go-");
+    write(dir, `${at}go.mod`, "module a\n\ngo 1.21\n");
+    write(dir, `${at}ok/ok_test.go`, 'package ok\n\nimport "testing"\n\nfunc TestOk(t *testing.T) {}\n');
+    write(dir, `${at}a_test.go`, 'package a\n\nimport "testing"\n\nfunc TestLast(t *testing.T) {\n\tif Last([]int{1, 2}) != 2 {\n\t\tt.Fatal()\n\t}\n}\n');
     initGit(dir);
     git(dir, ["branch", "-M", "main"]);
     // Without the call, the import is unused, and Go refuses that. Other packages still run and pass.
-    write(dir, "a.go", 'package a\n\nimport "sort"\n\nfunc Last(list []int) int {\n\tsort.Ints(list)\n\treturn list[len(list)-1]\n}\n');
-    runNode([GATE, "init", "--cwd", dir]);
+    write(dir, `${at}a.go`, 'package a\n\nimport "sort"\n\nfunc Last(list []int) int {\n\tsort.Ints(list)\n\treturn list[len(list)-1]\n}\n');
+    if (!at) runNode([GATE, "init", "--cwd", dir]);
+    else write(dir, ".entropy/gate.json", JSON.stringify({ version: 1, checks: [{ id: "go", kind: "test", argv: ["go", "-C", "svc", "test", "-json", "./..."], parser: "go-test-json" }] }));
     const r = mutate(dir);
-    assert.deepEqual([r.code, r.report.planted, r.report.broken, r.report.noticed], [0, 1, 1, 0], r.text);
+    assert.deepEqual([r.code, r.report.planted, r.report.unclear, r.report.noticed], [0, 1, 1, 0], r.text);
   });
 });
 

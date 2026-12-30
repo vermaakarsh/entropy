@@ -6,14 +6,16 @@
  * There is no parser here. What the patterns below do not know is left alone, not guessed at.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { git, isOurCode, isSource, readChange } from "./rules.mjs";
 import { bad, resolveBase, readRules, runCheck, topOf, treeId, withCopy } from "./gate.mjs";
 
 const MAX_BUGS = 20;
 const MINUTES = 10;
-const BIG = 500_000; // Nobody wrote a file of this size by hand.
+// Nobody wrote more than this by hand, and hiding the text of a very long line takes long.
+const BIG = 500_000;
+const LONG = 2_000;
 
 // ------------------------------------------------------------------- languages
 
@@ -53,16 +55,17 @@ const LOGIC = [swap(/(?<=[\w)\]\x01] )&&(?= )/, "||"), swap(/(?<=[\w)\]\x01] )\|
 const EQUAL = [swap(/(?<=\S )==(?= )/, "!="), swap(/(?<=\S )!=(?= )/, "==")];
 
 /**
- * For each language: what in a file is not code, a command that shows whether it still builds, and
- * the slips to try, first those that only this language has.
+ * For each language: what in a file is not code, a command that shows whether it still builds, the
+ * file beside which that has to run, and the slips to try, first those that only this language has.
  */
 const LANGUAGES = [
   {
     files: /\.[cm]?[jt]sx?$/,
     text: new RegExp(String.raw`${C_COMMENT}|${QUOTED}|'(?:\\[^]|[^'\\\n])*'|\`(?:\\[^]|[^\`\\])*\`|(?<=[=(,:[!&|?{};>]\s{0,9}|\breturn )\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[a-z]*`, "g"),
-    builds: (file) => /\.[cm]?js$/.test(file) && [process.execPath, "--check", file],
+    // Node reads types from 22.13 on. Where it cannot, NO_BUILD has to do.
+    builds: (file) => (/ts$/.test(file) ? [process.execPath, "-e", "require('node:module').stripTypeScriptTypes(require('node:fs').readFileSync(process.argv[1], 'utf8'))", file] : [process.execPath, "--check", file]),
     slips: [
-      swap(/\?\?(?!=)(?!\s*(?:0\b(?!\.)|false\b|null\b|undefined\b|\[\]|\x01\x01(?!\x01)))/, "||"), // also replaces 0 and ""
+      swap(/(?<!(?:\?\?|\|\||&&)[^()]*)\?\?(?!=)(?![^()]*(?:\?\?|\|\||&&))(?!\s*(?:0\b(?!\.)|false\b|null\b|undefined\b|\[\]|\x01\x01(?!\x01)))/, "||"), // also replaces 0 and ""
       swap(/(?<!\bfor )\bawait (?!import\b)/, ""), // nobody waits for it, or sees it fail
       swap(/\[\.\.\.([\w$.]+)\](?=\.(?:sort|reverse|splice)\()/, "$1"), // changes the caller's list
       swap(/(?<=\.sort)\((?:\(?\w+, ?\w+\)? => [^(){}]*|\w+)\)/, "()"), // puts 10 before 2
@@ -85,6 +88,7 @@ const LANGUAGES = [
     files: /\.go$/,
     text: new RegExp(String.raw`${C_COMMENT}|${QUOTED}|\`[^\`]*\`|'(?:\\[^]|[^'\\\n])*'`, "g"),
     builds: () => ["go", "test", "-run", "^$", "./..."],
+    top: "go.mod",
     env: { GOFLAGS: "-vet=off" }, // Vet refuses some slips that compile, and that would pass for a test that noticed.
     slips: [
       swap(/(?<=\breturn (?:.*, )?)err(?=\s*$)/, "nil"), // the caller never hears of it
@@ -97,6 +101,7 @@ const LANGUAGES = [
     files: /\.rs$/,
     text: new RegExp(String.raw`${C_COMMENT}|\br(#*)"[^]*?"\1|"(?:\\[^]|[^"\\])*"|'(?:\\[^']+|[^'\\])'`, "g"),
     builds: () => ["cargo", "test", "--no-run", "--quiet"],
+    top: "Cargo.toml",
     slips: [
       swap(/\.\.=/, ".."),
       swap(/(?<=[\w)])\.\.(?=[\w(])/, "..="),
@@ -107,6 +112,8 @@ const LANGUAGES = [
     ],
   },
 ];
+// What compilers and test tools say when a file does not even load. Asked only where nothing can check that.
+const NO_BUILD = /SyntaxError|ERR_INVALID_TYPESCRIPT|error TS\d|Transform(?: failed|Error)|Unexpected token|could not compile|build failed/i;
 const languageOf = (path) => LANGUAGES.find((l) => l.files.test(path));
 
 // Lines that only report, wait or size something are not worth a test. Lines that delete or stop things must
@@ -132,15 +139,16 @@ export function codeOnly(path, text) {
 export function plan(rows, read, max) {
   const code = new Map();
   const bugs = [];
-  for (const { path, line, text } of rows) {
+  for (const { path, line, text: written } of rows) {
+    const row = written.replace(/\r$/, "");
     const language = languageOf(path);
     if (!language || !isOurCode(path)) continue;
-    if (!code.has(path)) code.set(path, codeOnly(path, read(path)).split("\n"));
+    if (!code.has(path)) code.set(path, codeOnly(path, read(path)).split(/\r?\n/));
     const lines = code.get(path);
-    const here = { code: lines[line - 1] ?? "", text, above: lines[line - 2] ?? "", below: lines[line] ?? "" };
+    const here = { code: lines[line - 1] ?? "", text: row, above: lines[line - 2] ?? "", below: lines[line] ?? "" };
     if (ASIDE.test(here.code)) continue;
     const tries = language.slips.map((slip) => slip(here)).filter(Boolean);
-    if (tries.length) bugs.push({ path, line, was: text, tries });
+    if (tries.length) bugs.push({ path, line, was: row, tries });
   }
   const chosen = bugs.length <= max ? bugs : Array.from({ length: max }, (_, i) => bugs[Math.floor((i * bugs.length) / max)]);
   return { bugs: chosen, left: bugs.length - chosen.length };
@@ -151,26 +159,25 @@ export function plan(rows, read, max) {
 /** The tests to run: the command given, or every test check of gate.json. */
 function testsOf(config, command) {
   const checks = config.checks.filter((c) => c.kind === "test");
-  if (!command.length) return checks;
-  return [{ ...checks[0], id: "tests", kind: "test", argv: command }];
+  return command.length ? [{ ...checks[0], id: "tests", kind: "test", argv: command, parser: checks[0]?.parser ?? "exit-code" }] : checks;
 }
 
-/** Run all tests on the copy as it is: "green", "red", "slow", or "broken" if nothing could run. */
+/** Run all tests on the copy as it is: "green", "red", "slow", or "unclear" if nothing could run. */
 async function ask(tests, config, dir, env, timeout) {
   for (const test of tests) {
     const ran = await runCheck({ ...test, ...(timeout ? { timeout_ms: timeout } : {}) }, config, dir, env);
     if (ran.status === "PASS") continue;
     if (ran.status === "TIMEOUT") return { is: "slow", ran };
     // Tests that all vanish at once did not judge the bug: the code did not load.
-    if (ran.status === "ERROR" || ran.total === 0) return { is: "broken", ran };
+    if (ran.status === "ERROR" || ran.total === 0) return { is: "unclear", ran };
     return { is: "red", ran };
   }
   return { is: "green" };
 }
 
-const works = (argv, dir, env) => {
+const works = (argv, cwd, env) => {
   try {
-    execFileSync(argv[0], argv.slice(1), { cwd: dir, env, stdio: "ignore" });
+    execFileSync(argv[0], argv.slice(1), { cwd, env, stdio: "ignore" });
     return true;
   } catch {
     return false;
@@ -189,21 +196,45 @@ async function meanwhile(file, change, body) {
 }
 
 /** Plant one bug, look, and put the line back. Returns how it went and which way it was planted. */
-async function tryBug(bug, { dir, builds, look }) {
+async function tryBug(bug, { dir, look }) {
   const file = join(dir, bug.path);
   const lines = readFileSync(file, "utf8").split("\n");
-  if (lines[bug.line - 1]?.replace(/\r$/, "") !== bug.was) throw bad("copy_differs", `${bug.path}:${bug.line} is not the same in the copy; a filter or a hook may change files on checkout`);
-  const end = lines[bug.line - 1].endsWith("\r") ? "\r" : "";
+  const end = lines[bug.line - 1]?.endsWith("\r") ? "\r" : "";
+  if (lines[bug.line - 1] !== bug.was + end) throw bad("copy_differs", `${bug.path}:${bug.line} is not the same in the copy; a filter or a hook may change files on checkout`);
   for (const way of bug.tries) {
-    const is = await meanwhile(file, () => lines.with(bug.line - 1, way.text + end).join("\n"), async () => (builds(bug.path) ? (await look()).is : "broken"));
-    if (is !== "broken") return { is, way };
+    const is = await meanwhile(file, () => lines.with(bug.line - 1, way.text + end).join("\n"), () => look(bug.path));
+    if (is !== "unclear") return { is, way };
   }
-  return { is: "broken" };
+  return { is: "unclear" };
+}
+
+/**
+ * How to look at a bug in one file of the copy: does the code still build, and what do the tests say?
+ * A build command that fails on the code as it is cannot tell. Then the words of the tests have to.
+ */
+function looker({ dir, env, tests, config, timeout }) {
+  const able = new Map();
+  const run = () => ask(tests, config, dir, env, timeout);
+  const build = (path) => {
+    const { builds, top } = languageOf(path);
+    let at = dirname(join(dir, path));
+    while (top && at !== dir && !existsSync(join(at, top))) at = dirname(at);
+    return works(builds(join(dir, path)), top ? at : dir, env);
+  };
+  return {
+    run,
+    prepare: (path) => able.set(path, build(path)),
+    look: async (path) => {
+      if (able.get(path) && !build(path)) return "unclear";
+      const { is, ran } = await run();
+      return is === "red" && !able.get(path) && NO_BUILD.test(`${ran.tail} ${ran.says}`) ? "unclear" : is;
+    },
+  };
 }
 
 export async function runMutate({ cwd: from, base: named, command = [], max = MAX_BUGS, minutes = MINUTES, say = () => {} }) {
   const cwd = topOf(from);
-  const report = { reason: "ok", head: null, tree: null, planted: 0, noticed: 0, broken: 0, left: 0, missed: [], unloaded: [], seconds: 0 };
+  const report = { reason: "ok", head: null, tree: null, planted: 0, noticed: 0, unclear: 0, left: 0, missed: [], unloaded: [], skipped: [], seconds: 0 };
   const base = resolveBase(cwd, named);
   const { config } = readRules(cwd, base, []);
   const change = readChange(cwd, base.commit);
@@ -211,7 +242,14 @@ export async function runMutate({ cwd: from, base: named, command = [], max = MA
   Object.assign(report, { head: git(cwd, ["rev-parse", "HEAD"]).trim(), tree: treeId(cwd, change.untracked) });
   const small = new Map();
   const read = (path) => small.get(path) ?? small.set(path, existsSync(join(cwd, path)) ? readFileSync(join(cwd, path), "utf8") : "").get(path);
-  const { bugs, left } = plan(rows.filter((r) => read(r.path).length < BIG), read, max);
+  const root = realpathSync(cwd);
+  const aside = (path) => {
+    // The copy holds the same link, so writing to it would reach the file it leads to, wherever that is.
+    if (existsSync(join(root, path)) && realpathSync(join(root, path)) !== join(root, path)) return "it is a link, or lies behind one";
+    return read(path).length > BIG || read(path).split("\n").some((l) => l.length > LONG) ? "it is too long to be written by hand" : null;
+  };
+  for (const path of new Set(rows.map((r) => r.path).filter((p) => languageOf(p) && isOurCode(p)))) if (aside(path)) report.skipped.push({ path, why: aside(path) });
+  const { bugs, left } = plan(rows.filter((r) => !report.skipped.some((s) => s.path === r.path)), read, max);
   report.left = left;
   if (!bugs.length) {
     const unknown = [...new Set(rows.map((r) => r.path).filter((p) => isOurCode(p) && !languageOf(p)))];
@@ -225,35 +263,40 @@ export async function runMutate({ cwd: from, base: named, command = [], max = MA
   const started = Date.now();
   await withCopy(cwd, commit, { setup: config.setup, commands: tests.map((t) => t.argv) }, async (dir, plain) => {
     const env = Object.assign({}, plain, ...LANGUAGES.map((l) => l.env));
-    const clean = Date.now();
-    const first = await ask(tests, config, dir, env);
+    let clean = Date.now();
+    let first = await ask(tests, config, dir, env);
+    if (command.length && first.ran?.reason === "no_units") {
+      // It ran and was content, but how many tests that were cannot be read from what it printed.
+      tests[0].parser = "exit-code";
+      clean = Date.now();
+      first = await ask(tests, config, dir, env);
+    }
     if (first.is !== "green") throw bad(first.ran.reason === "tool_missing" ? "tool_missing" : "tests_red", `without any bug the tests are not green: ${first.ran.says || first.ran.tail || first.ran.reason}`);
-    const timeout = Math.max(10_000, 5 * (Date.now() - clean));
-    const look = () => ask(tests, config, dir, env, timeout);
-    const building = (path) => languageOf(path).builds(join(dir, path));
-    // A command that cannot build the code as it is, say because it lies in a subfolder, says nothing about a bug.
-    const able = new Map();
-    const builds = (path) => !able.get(path) || works(building(path), dir, env);
+    const { run, prepare, look } = looker({ dir, env, tests, config, timeout: Math.max(10_000, 5 * (Date.now() - clean)) });
+    const seen = new Set();
     for (const [i, bug] of bugs.entries()) {
       if (Date.now() - started > minutes * 60_000) {
         report.left += bugs.length - i;
         break;
       }
       say(`${i + 1} of ${bugs.length}: ${bug.path}:${bug.line}`);
-      if (!able.has(bug.path)) {
-        const argv = building(bug.path);
-        able.set(bug.path, Boolean(argv) && works(argv, dir, env));
+      const file = join(dir, bug.path);
+      if (realpathSync(file) !== file) throw bad("copy_differs", `${bug.path} leads elsewhere in the copy`);
+      if (!seen.has(bug.path)) {
+        seen.add(bug.path);
+        prepare(bug.path);
         // If the tests stay green although the file is nonsense, none of them ever reads it.
-        if ((await meanwhile(join(dir, bug.path), (whole) => `${whole}\n)]}\n`, look)).is === "green") report.unloaded.push(bug.path);
+        const nonsense = await meanwhile(file, (whole) => `${whole}\n)]}\n`, run);
+        if (nonsense.is === "green") report.unloaded.push(bug.path);
       }
       if (report.unloaded.includes(bug.path)) continue; // One line about the file says it all.
-      const { is, way } = await tryBug(bug, { dir, builds, look });
+      const { is, way } = await tryBug(bug, { dir, look });
       report.planted++;
-      if (is === "broken") report.broken++;
+      if (is === "unclear") report.unclear++;
       else if (is === "green") report.missed.push({ path: bug.path, line: bug.line, from: way.from, to: way.to, was: bug.was.trim(), now: way.text.trim() });
       else report.noticed++;
     }
-    if ((await ask(tests, config, dir, env)).is !== "green") throw bad("tests_unstable", "the tests were green before the first bug and are red after the last one was taken out, so they depend on something else, and what they said means nothing");
+    if ((await run()).is !== "green") throw bad("tests_unstable", "the tests were green before the first bug and are red after the last one was taken out, so they depend on something else, and what they said means nothing");
   });
   report.seconds = Math.round((Date.now() - started) / 1000);
   return report;
@@ -278,7 +321,8 @@ function print(r) {
   for (const m of r.missed) console.log(`  NOT NOTICED ${m.path}:${m.line}  ${m.from} became ${m.to || "nothing"}\n      was  ${m.was}\n      now  ${m.now}`);
   if (r.missed.length) console.log("  No test failed on these. Add the case that would, or say why the difference does not matter.");
   for (const path of r.unloaded) console.log(`  NOT LOADED ${path}  no test reads this file, so no bug in it can be noticed`);
+  for (const { path, why } of r.skipped) console.log(`  NOT TRIED ${path}  ${why}`);
   if (!r.planted && !r.unloaded.length) return console.log("mutate: this change adds no line that it knows how to break");
-  const rest = [r.broken && `${r.broken} did not build and say nothing`, r.left && `${r.left} more lines were not tried`].filter(Boolean).map((t) => `, ${t}`).join("");
-  console.log(`mutate: ${r.noticed} of ${r.planted - r.broken} bugs noticed${rest}, in ${r.seconds}s head=${r.head.slice(0, 12)} tree=${r.tree.slice(0, 12)}`);
+  const rest = [r.unclear && `${r.unclear} say nothing, since the code did not build`, r.left && `${r.left} more lines were not tried`].filter(Boolean).map((t) => `, ${t}`).join("");
+  console.log(`mutate: ${r.noticed} of ${r.planted - r.unclear} bugs noticed${rest}, in ${r.seconds}s head=${r.head.slice(0, 12)} tree=${r.tree.slice(0, 12)}`);
 }
