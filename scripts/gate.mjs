@@ -312,6 +312,13 @@ export function treeId(cwd, untracked) {
   return snapshot(cwd, untracked ?? git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean), LEDGERS);
 }
 
+/** The files as they are now, committed or not, as a commit that no branch points to. */
+export function commitNow(cwd, tree = treeId(cwd)) {
+  const name = { NAME: "entropy", EMAIL: "entropy@localhost" };
+  const who = Object.fromEntries(["AUTHOR", "COMMITTER"].flatMap((role) => Object.entries(name).map(([key, value]) => [`GIT_${role}_${key}`, value])));
+  return git(cwd, ["commit-tree", tree, "-p", "HEAD", "-m", "entropy: the files as they are"], who).trim();
+}
+
 /**
  * The base's rules decide. Rules this branch adds run as well, so a new rule is tried
  * where it is written, and an invalid gate.json is caught before it lands on everyone.

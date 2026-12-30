@@ -1,0 +1,151 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { grow, judgeGrowth, judgeQuick, power } from "../scripts/climb.mjs";
+import { git, initGit, REPO_ROOT, runNode, tmpDir, write } from "./helpers.mjs";
+
+const CLIMB = join(REPO_ROOT, "scripts/climb.mjs");
+
+// Real work of a known growth, so that no clock has to be faked.
+const work = {
+  constant: "export const work = () => 1;\n",
+  linear: "export function work(n) {\n  let x = 1;\n  for (let i = 0; i < n * 400; i++) x = (x * 31 + i) % 1000003;\n  return x;\n}\n",
+  square: "export function work(n) {\n  let x = 1;\n  for (let i = 0; i < n; i++) for (let k = 0; k < n; k++) x = (x * 31 + k) % 1000003;\n  return x;\n}\n",
+  fragile: "export function work(n) {\n  if (n > 20000) throw new Error('out of room');\n  let x = 1;\n  for (let i = 0; i < n * 9000; i++) x = (x * 31 + i) % 1000003;\n  return x;\n}\n",
+};
+const BENCH = 'import { work } from "../src/work.mjs";\nconsole.log(work(Number(process.argv[2])));\n';
+
+/** A repo whose main holds `before`, with `after` in the files, not committed. Null leaves the file out. */
+function repo(before, after) {
+  const dir = tmpDir("gr-");
+  write(dir, "README.md", "x\n");
+  if (before) write(dir, "src/work.mjs", work[before]);
+  initGit(dir);
+  git(dir, ["branch", "-M", "main"]);
+  git(dir, ["switch", "-c", "work"]);
+  if (after) write(dir, "src/work.mjs", work[after]);
+  write(dir, "bench/work.mjs", BENCH);
+  return dir;
+}
+const measure = (cwd, more = {}) => grow({ cwd, command: ["node", "bench/work.mjs", "{n}"], enough: 250, ...more });
+
+/** The other test files keep the machine busy. When the repeats do not agree for that, it asks to be tried again. */
+async function settled(look) {
+  for (let i = 0; ; i++) {
+    const r = await look();
+    if (i === 3 || !/do not agree/.test(r.reason ?? r.stdout)) return r;
+  }
+}
+
+describe("grow compares how the cost of two versions grows", () => {
+  it("fails a change that makes the cost grow faster, though the benchmark is new and nothing is committed", async () => {
+    const dir = repo("linear", "square");
+    const status = git(dir, ["status", "--porcelain"]);
+    const r = await settled(() => measure(dir));
+    assert.equal(r.verdict, "FAIL", JSON.stringify(r));
+    assert.ok(r.after.power > 1.6 && r.before.power < 1.4, JSON.stringify(r));
+    assert.equal(git(dir, ["status", "--porcelain"]), status);
+    assert.deepEqual(r.warnings, []);
+  });
+
+  it("judges code that has not changed only by a limit", async () => {
+    const dir = repo("square", "square");
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-m", "bench"]);
+    git(dir, ["branch", "-f", "main"]);
+    const free = await measure(dir);
+    assert.deepEqual([free.verdict, /nothing changed/.test(free.reason)], ["INVALID", true], JSON.stringify(free));
+    const held = await settled(() => measure(dir, { atMost: 1.5 }));
+    assert.deepEqual([held.verdict, held.before, held.warnings], ["FAIL", null, []], JSON.stringify(held));
+  });
+
+  it("passes the way back", async () => {
+    const dir = repo("square", "linear");
+    const better = await settled(() => measure(dir));
+    assert.equal(better.verdict, "PASS", JSON.stringify(better));
+  });
+
+  it("holds new code to a limit, and without one says only what it saw", async () => {
+    const dir = repo(null, "square");
+    const free = await measure(dir);
+    assert.equal(free.verdict, "INCONCLUSIVE", JSON.stringify(free));
+    assert.match(free.reason, /--at-most/);
+    assert.ok(free.after.power > 1.6);
+    assert.equal((await settled(() => measure(dir, { atMost: 1.5 }))).verdict, "FAIL");
+  });
+
+  it("never calls a time that does not change with the size a pass", async () => {
+    const r = await measure(repo("constant", "constant"), { to: 8000 });
+    assert.equal(r.verdict, "INCONCLUSIVE", JSON.stringify(r));
+    assert.match(r.reason, /does the command use/);
+  });
+
+  it("uses the sizes that worked when a larger one fails, and says so", async () => {
+    const dir = repo("fragile", "fragile");
+    const r = await settled(() => measure(dir, { enough: 5000 }));
+    assert.equal(r.verdict, "PASS", JSON.stringify(r));
+    assert.match(r.warnings.join(" "), /out of room/);
+  });
+
+  it("is invalid where nothing can be measured", async () => {
+    const dir = repo("linear", "linear");
+    assert.match((await measure(dir, { command: ["node", "bench/work.mjs"] })).reason, /\{n\}/);
+    assert.match((await measure(dir, { command: ["node", "bench/none.mjs", "{n}"] })).reason, /none\.mjs/);
+    for (const r of [await measure(dir, { command: ["node", "bench/work.mjs"] }), await measure(dir, { command: ["node", "bench/none.mjs", "{n}"] })]) assert.equal(r.verdict, "INVALID");
+  });
+
+  it("answers on the command line, with an exit code for each answer", async () => {
+    const dir = repo("linear", "square");
+    const run = await settled(() => runNode([CLIMB, "grow", "--", "node", "bench/work.mjs", "{n}"], dir));
+    assert.equal(run.code, 1, run.stdout + run.stderr);
+    assert.match(run.stdout, /before +n\^[\d.]+.*\n.*now +n\^[\d.]+/);
+    assert.match(run.stdout, /growth: FAIL \(.*twice the input/i);
+    for (const wrong of [["--cwd", dir], ["--cwd", dir, "--at-most", "much"], ["--cwd", dir, "--from", "0"], ["--cwd", dir, "--size", "5"], ["--cwd"]]) assert.equal(runNode([CLIMB, "grow", ...wrong, "--", ...(wrong.length === 2 ? [] : ["node", "bench/work.mjs", "{n}"])]).code, 2, wrong.join(" "));
+    const json = runNode([CLIMB, "grow", "--json", "--cwd", dir, "--to", "2000", "--", "node", "-e", "0", "{n}"]);
+    assert.deepEqual([json.code, JSON.parse(json.stdout).verdict], [3, "INCONCLUSIVE"], json.stdout);
+  });
+});
+
+describe("the arithmetic of growth", () => {
+  it("reads the power from times that double, quadruple or barely more than double", () => {
+    const at = (f) => [1000, 2000, 4000].map((n) => [n, f(n)]);
+    assert.equal(power(at((n) => n)).toFixed(2), "1.00");
+    assert.equal(power(at((n) => n * n)).toFixed(2), "2.00");
+    assert.ok(power(at((n) => n * Math.log2(n))) < 1.2);
+    assert.equal(power([[1000, 5], [2000, 10]]), 1);
+    assert.equal(power([[1000, 5]]), null, "one point says nothing");
+    assert.equal(power([[1000, 0], [2000, 5], [4000, 10]]), 1, "nor does a time of nothing");
+  });
+
+  it("decides only when every repeat agrees", () => {
+    assert.equal(judgeGrowth({ before: [1, 1.1, 1], after: [2, 1.9, 2] }).verdict, "FAIL");
+    assert.equal(judgeGrowth({ before: [1, 1.1, 1], after: [1.2, 1.1, 1.3] }).verdict, "PASS");
+    assert.equal(judgeGrowth({ before: [1, 1.1, 1], after: [1.7, 1.1, 1.2] }).verdict, "INCONCLUSIVE");
+    assert.equal(judgeGrowth({ before: null, after: [2, 2, 2] }).verdict, "INCONCLUSIVE");
+    assert.equal(judgeGrowth({ before: null, after: [2, 2, 2], atMost: 1.5 }).verdict, "FAIL");
+    assert.equal(judgeGrowth({ before: null, after: [1, 1.6, 1.2], atMost: 1.5 }).verdict, "INCONCLUSIVE");
+    // As steep as before is no excuse for being over a limit that was set.
+    assert.equal(judgeGrowth({ before: [2, 2, 2], after: [2, 2, 2], atMost: 1.5 }).verdict, "FAIL");
+    assert.equal(judgeGrowth({ before: [2, 2, 2], after: [2, 2, 2] }).verdict, "PASS");
+  });
+
+  it("knows what a machine cannot do, where one version is too quick to measure", () => {
+    const quick = (largest, took) => ({ largest, took, powers: null });
+    const slow = (largest, took, p) => ({ largest, took, powers: [p, p, p] });
+    const say = (old, now, atMost) => judgeQuick(old, now, atMost).verdict;
+    // Eight million in 63 ms leaves no time for a square. This is what entropy's own slow pattern looked like.
+    assert.equal(say(quick(8_192_000, 63), slow(16_000, 1270, 1.98)), "FAIL");
+    assert.equal(say(slow(16_000, 1270, 1.98), quick(8_192_000, 26)), "PASS");
+    assert.equal(say(slow(16_000, 1270, 1.98), quick(8_192_000, 0)), "PASS", "the old version shows that the size is used");
+    // Slower, but it may still grow alike.
+    assert.equal(say(quick(8_192_000, 0), slow(4_096_000, 600, 1.05)), "INCONCLUSIVE");
+    assert.equal(say(quick(8_192_000, 60), quick(8_192_000, 70)), "PASS", "both too quick to matter");
+    assert.equal(say(quick(8_192_000, 2), quick(8_192_000, 3)), "INCONCLUSIVE", "nothing shows that the size is used");
+    assert.equal(say(slow(16_000, 600, 2), quick(2_000, 40)), "INCONCLUSIVE", "it broke down before it got as far");
+    assert.equal(say(null, quick(8_192_000, 60)), "INCONCLUSIVE");
+    assert.equal(say(null, quick(8_192_000, 60), 1.5), "PASS");
+    assert.equal(say(null, quick(2_000, 60), 1.5), "INCONCLUSIVE", "too small a size to know");
+    assert.equal(say(null, quick(8_192_000, 3), 1.5), "INCONCLUSIVE");
+    assert.equal(say(quick(8_192_000, 63), slow(16_000, 1270, 1.2), 1.1), "FAIL", "over the limit that was set");
+  });
+});

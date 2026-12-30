@@ -1,7 +1,7 @@
 # entropy in detail
 
 [What the gate holds](#what-the-gate-holds) · [What it fits](#what-it-fits) ·
-[The programs](#the-programs) · [Planted bugs](#planted-bugs) · [Reviews in CI](#reviews-in-ci) ·
+[The programs](#the-programs) · [Planted bugs](#planted-bugs) · [Growth](#growth) · [Reviews in CI](#reviews-in-ci) ·
 [Your own rules](#your-own-rules) · [Using a model](#using-a-model) · [How the skills work together](#how-the-skills-work-together) ·
 [Not covered](#not-covered) · [How this repository is checked](#how-this-repository-is-checked)
 
@@ -99,6 +99,7 @@ the marks were tried one by one.
 | `gate.mjs review` | Is this exact tree approved, and what is open? | the same |
 | `gate.mjs mutate [-- <test command>]` | Would a test notice a bug in the lines this change adds? | 0 it could look, whatever it found, 2 it could not |
 | `climb.mjs <spec.json>` | Is this version better? | 0 KEEP, 1 REVERT, 2 INVALID, 3 INCONCLUSIVE |
+| `climb.mjs grow -- <command with {n}>` | Does the cost grow faster than before? | 0 PASS, 1 FAIL, 2 INVALID, 3 INCONCLUSIVE |
 
 Each `<file>.mjs` runs with `node`: from `.entropy/` in your project, or from `scripts/` in a clone of this
 repository.
@@ -133,6 +134,24 @@ involved, and it cannot fail a change: some bugs make no difference, and only a 
 
 Whether the software itself recovers when a service is gone or it is stopped halfway is another question. It needs a way
 to break that project's own surroundings, so the skill `prove` asks for it.
+
+## Growth
+
+A small input hides a slow method. `climb.mjs grow` runs your command at size 1,000, 2,000, 4,000 and so on, until a run
+takes half a second longer than one of size 1, or 10 million is reached. It does so in private copies of the base and of
+your files as they are now, committed or not, and in turns.
+
+- **What you write.** A small program that makes an input of the size it is given, and does the work once. It has to work
+  from size 1 on. It may be new: the old version gets the same one. Name it by its path, so that it can be copied.
+- **What fails.** If twice the input took twice as long, and now takes over 2.8 times as long, the change fails. All
+  three repeats have to agree, or the answer is INCONCLUSIVE.
+- **New code** has no earlier version. Name a limit then: `--at-most 1.5` allows sorting, and no loop within a loop.
+- **Too quick to measure.** A processor does at most some ten steps in a billionth of a second. Whoever handles 8 million
+  items in 60 ms has no room for a square, and that is enough to compare with.
+- **What gets past it.** A size your program does not use, which is INCONCLUSIVE at best. An input that is too kind, such as
+  one already sorted: use the nastiest you can think of. Memory: only time is measured. A version that is ten times slower
+  at every size but grows as before; `climb.mjs <spec.json>` is for that.
+- **Settings.** `--from` and `--to` for the sizes, `--base`, and `setup` from `gate.json`.
 
 ## Reviews in CI
 

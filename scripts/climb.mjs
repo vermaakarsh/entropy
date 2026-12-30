@@ -3,8 +3,10 @@
  * Keep or revert one change, judged by a measurement this program takes itself.
  *
  *   climb.mjs <spec.json> [--cwd <dir>] [--json]
+ *   climb.mjs grow [--cwd <dir>] [--base <ref>] [--at-most <power>] [--from <n>] [--to <n>] [--json] -- <command with {n}>
  *
  * Exit: 0 KEEP | 1 REVERT | 2 INVALID, not a fair test | 3 INCONCLUSIVE, not enough evidence
+ * For grow: 0 PASS | 1 FAIL, cost grows faster than before or than allowed | 2 and 3 the same
  *
  * The metric command prints a number, or JSON: {"value": n} or {"cases": {"<id>": n}},
  * optionally with "groups" (id to source item), "activations" and "answers_by".
@@ -13,7 +15,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { git, hash16, isMain, isOurCode } from "./rules.mjs";
-import { errorLine, resolveBase, runArgv, topOf, withCopy } from "./gate.mjs";
+import { commitNow, errorLine, resolveBase, runArgv, topOf, withCopy } from "./gate.mjs";
 
 export const EXIT = { KEEP: 0, REVERT: 1, INVALID: 2, INCONCLUSIVE: 3 };
 const LOG = ".entropy/climb.tsv";
@@ -342,7 +344,161 @@ export async function climb(spec, { cwd, specPath }) {
   return result;
 }
 
+// ---------------------------------------------------------------------- growth
+
+const TAKES = 500; // Twice the input has to be this far, in ms, from the time that starting up takes.
+const COUNTS = 25; // Less than this drowns in the noise of a clock.
+const PATIENCE = 30_000;
+const DOES = 1e7; // What a processor gets done in a ms, at the very most.
+const REPEATS = 3;
+const STEEPER = 0.5;
+
+/** The power p in "time grows like n^p", from the first to the last of `points` that a clock can tell from nothing. */
+export function power(points) {
+  const seen = points.filter(([, ms]) => ms > 0);
+  if (seen.length < 2) return null;
+  const [[n, ms], [more, longer]] = [seen[0], seen.at(-1)];
+  return Math.log2(longer / ms) / Math.log2(more / n);
+}
+
+const twice = (p) => `${(2 ** p).toFixed(1)} times as long`;
+
+/** Is it steeper than before, or than allowed? Every repeat has to agree, or the machine was too restless to tell. */
+export function judgeGrowth({ before, after, atMost }) {
+  const now = `twice the input takes ${twice(median(after))}`;
+  const ask = (steeper, yes, no) => (steeper.every(Boolean) ? { verdict: "FAIL", reason: yes } : steeper.some(Boolean) ? { verdict: "INCONCLUSIVE", reason: `${now}, but the repeats do not agree; try again on a machine with less to do` } : { verdict: "PASS", reason: no });
+  const limit = atMost && ask(after.map((p) => p > atMost), `${now}, and n^${atMost} was the limit`, `${now}, within the limit of n^${atMost}`);
+  if (limit && limit.verdict !== "PASS") return limit;
+  if (!before) return limit || { verdict: "INCONCLUSIVE", reason: `${now}; there is no earlier version to compare with, so name a limit, such as --at-most 1.5` };
+  const change = ask(after.map((p, i) => p - before[i] >= STEEPER), `${now}, before it was ${twice(median(before))}`, `${now}, before it was ${twice(median(before))}`);
+  return change;
+}
+
+/** The most that the power can be: whoever handles a million in 60 ms had no time for a square of steps. */
+const ceiling = ({ largest, took }) => Math.log(Math.max(took, COUNTS) * DOES) / Math.log(largest);
+
+/** The same question where one version, or both, is too quick to measure up to the largest size (its `powers` are null). */
+export function judgeQuick(old, now, atMost) {
+  const at = ({ largest, took }) => `${Math.max(0, Math.round(took))} ms for ${largest}`;
+  const unsure = (reason) => ({ verdict: "INCONCLUSIVE", reason });
+  if (now.powers) {
+    const limit = atMost && judgeGrowth({ before: null, after: now.powers, atMost });
+    if (limit && limit.verdict !== "PASS") return limit;
+    const steeper = now.powers.every((p) => p - ceiling(old) >= STEEPER);
+    const facts = `it takes ${at(now)}, before it took ${at(old)}`;
+    return steeper ? { verdict: "FAIL", reason: `${facts}; twice the input takes ${twice(median(now.powers))}` } : unsure(`${facts}; it is slower, but whether it also grows faster cannot be told. Go on with a larger --to`);
+  }
+  // Something has to show that the command uses the size at all.
+  if (now.took < COUNTS && !(old?.powers || old?.took >= COUNTS)) return unsure(`it takes ${at(now)}, too little to measure; does the command use {n}? If it is just fast, go on with a larger --to`);
+  if (atMost) return ceiling(now) <= atMost ? { verdict: "PASS", reason: `it takes ${at(now)}, too little to be over n^${atMost}` } : unsure(`it takes ${at(now)}, too little to measure; go on with a larger --to`);
+  if (!old) return unsure(`it takes ${at(now)}; there is no earlier version to compare with, so name a limit, such as --at-most 1.5`);
+  if (now.largest < old.largest) return unsure(`it takes ${at(now)} and got no further, before it took ${at(old)}`);
+  return { verdict: "PASS", reason: `it takes ${at(now)}, before it took ${at(old)}` };
+}
+
+/**
+ * Run a command at sizes that double, on the base and on the files as they are now, and compare how its cost
+ * grows. `{n}` in the command stands for the size. The time a run of size 1 takes is start-up, and is left out.
+ */
+export async function grow({ cwd, base: named, command, from = 1_000, to = 10_000_000, atMost, enough = TAKES }) {
+  const result = { verdict: "INVALID", reason: "", before: null, after: null, warnings: [] };
+  const top = topOf(cwd);
+  try {
+    if (!command.some((a) => a.includes("{n}"))) throw invalid("the command has no {n}, so nothing tells it how much input to use");
+    const base = resolveBase(top, named).commit;
+    const head = commitNow(top);
+    const same = git(top, ["rev-parse", `${base}^{tree}`]) === git(top, ["rev-parse", `${head}^{tree}`]);
+    if (same && !atMost) throw invalid("nothing changed since the base; name a limit, such as --at-most 1.5, to judge the code as it is");
+    const config = join(top, ".entropy/gate.json");
+    const options = { setup: existsSync(config) ? JSON.parse(readFileSync(config, "utf8")).setup : undefined, commands: [command] };
+    const time = async (side, n) => {
+      const start = process.hrtime.bigint();
+      const ran = await runArgv(command.map((a) => a.replaceAll("{n}", String(n))), { cwd: side.dir, env: side.env, timeoutMs: PATIENCE });
+      const ms = Number(process.hrtime.bigint() - start) / 1e6;
+      if (ran.code !== 0 && !ran.timedOut) side.failed = `at ${n}: ${errorLine(ran)}`;
+      return ran.code === 0 || ran.timedOut ? { ms, slow: ran.timedOut } : null;
+    };
+    /** Double the size until a run takes long enough to be measured. */
+    const climbUp = async (side) => {
+      await time(side, 1); // The first run may compile, or read from a cold disk.
+      const idle = [];
+      for (let i = 0; i < REPEATS; i++) idle.push((await time(side, 1))?.ms);
+      if (idle.includes(undefined)) return `it failed ${side.failed}`;
+      side.idle = median(idle);
+      for (let n = from; n <= to; n *= 2) {
+        const ran = await time(side, n);
+        if (!ran || ran.slow) break;
+        side.largest = n;
+        side.took = ran.ms - side.idle;
+        if (side.took >= enough) break;
+      }
+      if (!side.largest) return side.failed ? `it failed ${side.failed}` : `it takes over ${PATIENCE / 1000} seconds at ${from}; begin lower with --from`;
+      return null;
+    };
+    const measured = (side) => side.took >= 4 * COUNTS;
+    await withCopy(top, base, options, (dir, env) => withCopy(top, head, options, async (dirNow, envNow) => {
+      const [old, now] = [{ dir, env }, { dir: dirNow, env: envNow }];
+      const trouble = await climbUp(now);
+      if (trouble) throw invalid(trouble);
+      if (now.failed) result.warnings.push(`it failed ${now.failed}`);
+      // Both versions run the benchmark as it is now, also one that is new.
+      const files = same ? [] : command.filter((a) => !isAbsolute(a) && !a.startsWith("-") && !a.startsWith("..") && git(top, ["ls-tree", "--name-only", head, "--", a]).trim());
+      if (files.length) git(dir, ["checkout", "-q", head, "--", ...files]);
+      const lost = same || (await climbUp(old));
+      if (lost && !same) result.warnings.push(`no earlier version to compare with: ${lost}`);
+      const sides = lost ? [now] : [old, now];
+      const slow = sides.filter(measured);
+      for (const side of sides) Object.assign(side, { powers: slow.includes(side) ? [] : null, times: [] });
+      for (let i = 0; i < REPEATS; i++) {
+        // In turns, so that a machine that slows down does so for both.
+        for (const side of i % 2 ? [...slow].reverse() : slow) {
+          const points = [];
+          for (const n of [side.largest / 4, side.largest / 2, side.largest]) points.push([n, ((await time(side, n))?.ms ?? NaN) - side.idle]);
+          side.powers.push(power(points.filter(([, ms]) => ms >= COUNTS)));
+          side.times.push(points);
+        }
+      }
+      if (slow.some((s) => s.powers.includes(null))) throw invalid("a run that worked before failed or was too quick when it was repeated");
+      const facts = (side) => (side.powers ? { power: median(side.powers), times: side.times[0].map(([n], i) => [n, median(side.times.map((t) => t[i][1]))]) } : { power: null, times: [[side.largest, side.took]] });
+      Object.assign(result, { before: lost ? null : facts(old), after: facts(now) });
+      Object.assign(result, slow.length === sides.length ? judgeGrowth({ before: lost ? null : old.powers, after: now.powers, atMost }) : judgeQuick(lost ? null : old, now, atMost));
+    }));
+  } catch (err) {
+    if (!err.invalid && !/^[a-z_]+$/.test(err.code || "")) throw err;
+    Object.assign(result, { verdict: "INVALID", reason: err.message });
+  }
+  return result;
+}
+
+const GROWTH = { PASS: 0, FAIL: 1, INVALID: 2, INCONCLUSIVE: 3 };
+
+async function growMain(args) {
+  const cut = args.indexOf("--");
+  const [own, command] = cut < 0 ? [args, []] : [args.slice(0, cut), args.slice(cut + 1)];
+  const options = { cwd: process.cwd(), command };
+  const names = { "--cwd": "cwd", "--base": "base", "--from": "from", "--to": "to", "--at-most": "atMost" };
+  const json = own.includes("--json");
+  const rest = own.filter((a) => a !== "--json");
+  while (rest.length) {
+    const [name, value] = rest.splice(0, 2);
+    if (!names[name] || value === undefined) throw invalid(`unknown or incomplete argument: ${name}`);
+    options[names[name]] = ["--cwd", "--base"].includes(name) ? value : Number(value);
+    if (!["--cwd", "--base"].includes(name) && !(Number(value) > 0)) throw invalid(`${name} needs a number above 0`);
+  }
+  const result = await grow({ ...options, cwd: resolve(options.cwd) });
+  if (json) console.log(JSON.stringify(result, null, 2));
+  else {
+    const line = (name, side) => side && console.log(`  ${name.padEnd(7)} ${side.power === null ? "too quick" : `n^${side.power.toFixed(2)}`}   ${side.times.map(([n, ms]) => `${n}: ${(ms / 1000).toFixed(2)} s`).join("   ")}`);
+    line("before", result.before);
+    line("now", result.after);
+    for (const w of result.warnings) console.log(`  WARN ${w}`);
+    console.log(`growth: ${result.verdict} (${result.reason})`);
+  }
+  return GROWTH[result.verdict];
+}
+
 export async function main(argv = process.argv.slice(2)) {
+  if (argv[0] === "grow") return growMain(argv.slice(1));
   const args = [...argv];
   const json = args.includes("--json") && args.splice(args.indexOf("--json"), 1);
   const at = args.indexOf("--cwd");
