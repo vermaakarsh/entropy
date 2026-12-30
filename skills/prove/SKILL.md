@@ -59,6 +59,10 @@ If the project has no `.entropy/`, ask the owner whether to add it. With the plu
 `../../scripts/`, seen from this skill's folder: run `node <that folder>/gate.mjs init` in the project.
 A copied skill needs a clone of `github.com/vermaakarsh/entropy` for that.
 
+Where the input can get large, also ask how the cost grows: `node .entropy/climb.mjs grow -- <command with {n}>`
+doubles the size on the old and the new version. For new code add `--at-most 1.5`. Feed it the nastiest input you can
+think of, not a tidy one.
+
 ## Attack the Premise
 
 If two fixes that share a premise both fail the same gate, stop patching and test the premise directly.

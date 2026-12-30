@@ -37,7 +37,7 @@ words. If two of the goals can conflict, ask which one wins, and offer to note t
 
 1. Start from the data: what it is, how large it can get, and what is done to it most. Choose the structure for
    that, and the code follows. Multiply it out: items, cost of each, how often. If that takes more than a tenth
-   of the time or memory there is, plan a test that doubles the input and watches how the cost grows.
+   of the time or memory there is, plan to watch the cost grow: `climb.mjs grow` doubles the input.
 2. Compare two real alternatives and doing nothing. State what each costs.
 3. Name the domain types and the states they may occupy.
 4. Pick the plainest form the code base already reads well in. By default, plain data and functions. An object,

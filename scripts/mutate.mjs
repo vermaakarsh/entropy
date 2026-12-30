@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { git, isOurCode, isSource, readChange } from "./rules.mjs";
-import { bad, resolveBase, readRules, runCheck, topOf, treeId, withCopy } from "./gate.mjs";
+import { bad, commitNow, resolveBase, readRules, runCheck, topOf, treeId, withCopy } from "./gate.mjs";
 
 const MAX_BUGS = 20;
 const MINUTES = 10;
@@ -275,8 +275,7 @@ export async function runMutate({ cwd: from, base: named, command = [], max = MA
   }
   const tests = testsOf(config, command);
   if (!tests.length) throw bad("no_tests", "gate.json has no check of kind \"test\"; name a command after --");
-  // The files as they are now, committed or not, as a commit that no branch points to.
-  const commit = git(cwd, ["commit-tree", report.tree, "-p", "HEAD", "-m", "entropy mutate"], { GIT_AUTHOR_NAME: "entropy", GIT_AUTHOR_EMAIL: "entropy@localhost", GIT_COMMITTER_NAME: "entropy", GIT_COMMITTER_EMAIL: "entropy@localhost" }).trim();
+  const commit = commitNow(cwd, report.tree);
   const started = Date.now();
   await withCopy(cwd, commit, { setup: config.setup, commands: tests.map((t) => t.argv) }, async (dir, plain) => {
     const env = Object.assign({}, plain, ...LANGUAGES.map((l) => l.env));
