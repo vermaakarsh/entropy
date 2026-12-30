@@ -52,10 +52,22 @@ say which. The four skills work with any language.
 
 You need git and Node 20 or later. There are no other dependencies.
 
-**1. The skills.** In Claude Code:
+**1. The skills,** once on your machine. Paste this into a terminal, then restart Claude Code:
+
+```sh
+claude plugin marketplace add vermaakarsh/entropy
+claude plugin install entropy@entropy
+```
+
+Or inside Claude Code, where each command has to be sent on its own. First this one:
 
 ```
 /plugin marketplace add vermaakarsh/entropy
+```
+
+When it is done, this one:
+
+```
 /plugin install entropy@entropy
 ```
 
@@ -127,8 +139,14 @@ gate: FAIL (aws-access-key) head=2d6cc6e6b7e2 base=main@f720aeb tree=90133858c3c
 
 ## Update and uninstall
 
-**Update** the skills with `/plugin marketplace update entropy` and `/plugin update entropy@entropy`. Then update the
-gate in each project. Your `gate.json` stays as it is:
+**Update** the skills in a terminal, then restart Claude Code:
+
+```sh
+claude plugin marketplace update entropy
+claude plugin update entropy@entropy
+```
+
+Then update the gate in each project. Your `gate.json` stays as it is:
 
 ```bash
 git -C ../entropy pull
@@ -138,7 +156,7 @@ git commit -m "Update the gate" .entropy
 
 CI uses the new gate once that is on your main branch.
 
-**Uninstall** with `/plugin uninstall entropy@entropy`. In a project, delete `.entropy/`, its workflow, and its lines
+**Uninstall** with `claude plugin uninstall entropy@entropy`. In a project, delete `.entropy/`, its workflow, and its lines
 in `.gitattributes`.
 
 ## Against AI slop, from start to end
