@@ -15,19 +15,19 @@ guide your coding agent while it designs, tests and reviews.
 
 ```mermaid
 flowchart TD
-  A["You or your agent write the change"] --> B["Gate on your machine"]
+  A["You or your agent write the change<br/><b>entropy helps here:</b><br/>skills shape and prove"] --> B["Before you push<br/><b>entropy helps here:</b><br/>gate on your machine"]
   B -- passes --> C["Open the pull request"]
-  C --> D["Gate in CI"]
-  D -- passes --> E["Review, with the vet skill"]
+  C --> D["CI runs<br/><b>entropy helps here:</b><br/>gate in CI"]
+  D -- passes --> E["Review<br/><b>entropy helps here:</b><br/>skill vet"]
   E -- approved --> F["You merge"]
   B -- fails --> A
   D -- fails --> A
   E -- findings --> A
   classDef entropy fill:#f5a524,stroke:#b45309,color:#1c1917
-  class B,D,E entropy
+  class A,B,D,E entropy
 ```
 
-The amber steps are entropy's; the rest stays as you know it. The gate compares your branch with the one it will merge into:
+The gate compares your branch with the one it will merge into:
 
 | A change that… | Result |
 |---|---|
