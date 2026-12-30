@@ -5,17 +5,20 @@ problem use [Report a vulnerability](https://github.com/vermaakarsh/entropy/secu
 
 **A change:**
 
-1. Branch from `main`.
+1. Branch from `dev`: `git switch dev && git switch -c my-change`.
 2. Change it, and add a test that fails without your change.
 3. Run the three checks:
 
    ```sh
    npm test
    node scripts/check-skills.mjs
-   node scripts/gate.mjs run
+   node scripts/gate.mjs run --base origin/dev
    ```
 
-4. Open a pull request against `main`. CI judges it with `main`'s copy of the gate and with yours.
+4. Open a pull request against `dev`. CI judges it with `dev`'s copy of the gate and with yours. It is squashed into
+   one commit.
+
+`main` holds only releases, and gets them from `dev`; see [RELEASING.md](RELEASING.md). Plugin users get `main`.
 
 What matters most here:
 

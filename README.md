@@ -37,6 +37,16 @@ The amber steps are entropy's; the rest stays as you know it. The gate compares 
 | turns off a test, lint or type without a reason | ❌ fails |
 | edits the gate's own rules | is still judged by the old ones |
 
+## What it fits
+
+<p>
+<img src="assets/languages.svg" width="410" alt="Languages, out of 8: JavaScript, TypeScript 8, Python 8, Go 8, Rust 7, Java, Kotlin 3, C#, Swift 2, Ruby, PHP 1, Everything else 1">
+<img src="assets/work.svg" width="410" alt="Kinds of work, out of 8: Libraries, command-line tools 8, Backend, APIs 7, Agents, prompts 7, Front end 7, Machine learning code 6, Data notebooks 3, Mobile apps 3, Infrastructure as code 2">
+</p>
+
+Each dot is one of eight things that entropy does there. [The lists behind the dots](docs/details.md#what-it-fits)
+say which. The four skills work with any language.
+
 ## Install
 
 You need git and Node 20 or later. There are no other dependencies.
@@ -134,5 +144,6 @@ This is an early version, tested on macOS and Linux but not on Windows. The prog
 make an agent work better has [not been measured yet](evals/README.md).
 
 [How it decides, what gets past it, and all details](docs/details.md) ·
-[Releases](https://github.com/vermaakarsh/entropy/releases) · [Contributing](CONTRIBUTING.md) ·
+[Releases](https://github.com/vermaakarsh/entropy/releases) · [Questions and ideas](https://github.com/vermaakarsh/entropy/issues) ·
+[Contributing](CONTRIBUTING.md) ·
 [Security](SECURITY.md) · [MIT licence](LICENSE)

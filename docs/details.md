@@ -1,6 +1,7 @@
 # entropy in detail
 
-[What the gate holds](#what-the-gate-holds) · [The programs](#the-programs) · [Reviews in CI](#reviews-in-ci) ·
+[What the gate holds](#what-the-gate-holds) · [What it fits](#what-it-fits) ·
+[The programs](#the-programs) · [Reviews in CI](#reviews-in-ci) ·
 [Your own rules](#your-own-rules) · [Using a model](#using-a-model) · [How the skills work together](#how-the-skills-work-together) ·
 [Not covered](#not-covered) · [How this repository is checked](#how-this-repository-is-checked)
 
@@ -41,6 +42,53 @@
   its error, and `setup` can make what is missing. If the branch removes or replaces a submodule,
   the gate compares the rest, and warns.
 - If it could not look, the answer is an error, not a pass.
+
+## What it fits
+
+A dot is a "yes" to one of eight questions, without more setup than the table says.
+
+**Languages.** Tried on a small project in each of the first four, with one change for every question; for the others,
+the marks were tried one by one.
+
+| | JavaScript, TypeScript | Python | Go | Rust | Java, Kotlin | C#, Swift | Ruby, PHP | Everything else |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+| Finds a key or password in the change | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Finds your tests by itself | ✅ | ✅ | ✅ | ✅ | – | – | – | – |
+| Counts tests that ran and were skipped | ✅ | ✅ | ✅ | ✅ | – | – | – | – |
+| Notices a mark that turns a test off | ✅ | ✅ | ✅ | ✅ | ✅ | – | – | – |
+| Finds your linter by itself | ✅ | ✅ | ✅ | ✅ | – | – | – | – |
+| Fails when types or the build break | ✅ | ✅ | ✅ | ✅ | – | – | – | – |
+| Notices a silenced lint or type | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | – | – |
+| Runs the test of a fix on the old code | ✅ | ✅ | ✅ | – | – | – | – | – |
+| **Dots** | **8** | **8** | **8** | **7** | **3** | **2** | **1** | **1** |
+
+- Any language works with a command of your own in `gate.json`: a red command fails the change. The gate then says
+  that it cannot count your tests.
+- TypeScript and JavaScript linters are found through the scripts in `package.json`.
+- Rust: the test of a fix is only found in a file of its own, such as `tests/`. For one inside the source file the gate
+  warns `fix-without-test`, though there is one.
+
+**Kinds of work.** This is our own judgement, for projects in one of the first four languages where the work allows it:
+
+| | Libraries, command-line tools | Backend, APIs | Agents, prompts | Front end | Machine learning code | Data notebooks | Mobile apps | Infrastructure as code |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+| Finds a key or password in the change | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Fails when one of your checks is red | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Notices dropped or skipped tests | ✅ | ✅ | ✅ | ✅ | ✅ | – | – | – |
+| Notices checks being turned off | ✅ | ✅ | ✅ | ✅ | ✅ | – | – | – |
+| Runs the test of a fix on the old code | ✅ | ✅ | ✅ | ✅ | ✅ | – | – | – |
+| Measures if a new version is better | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | – |
+| Runs the old version with little extra setup | ✅ | – | – | ✅ | – | – | – | – |
+| Can judge the result, not only the code | ✅ | ✅ | ✅ | – | – | – | – | – |
+| **Dots** | **8** | **7** | **7** | **7** | **6** | **3** | **3** | **2** |
+
+- **Backend:** the old version runs next to the new one, so give it a database of its own.
+- **Agents and prompts:** `climb.mjs` compares two versions over a set of scored cases, several times each. It calls the
+  model through your own command.
+- **Front end:** unit tests are counted, browser tests of Playwright and Cypress are not. Looks are for a person.
+- **Machine learning:** the code is held like any other code. `climb.mjs` compares any number that a command prints, such
+  as accuracy, but runs each version at least three times, so use a short evaluation, not a full training.
+- **Notebooks:** keys in them are found. Tests and marks in them are not read, so keep logic in `.py` files.
 
 ## The programs
 
@@ -102,8 +150,8 @@ added lines and test results; it cannot see a weakened assertion or a wrong desi
 
 ## How this repository is checked
 
-- Every pull request is judged by two gates in CI: `main`'s copy, which the branch cannot edit, and its own.
-  Then every test runs.
+- Features go to `dev`; `main` gets only releases. Every pull request is judged by two gates in CI: the copy of the
+  branch it goes to, which it cannot edit, and its own. Then every test runs.
 - Each [release](https://github.com/vermaakarsh/entropy/releases) is made from a commit on `main` that GitHub
   shows as Verified, and its notes say what is still open.
 - [CANON.md](../CANON.md) lists the rules and what holds each. [SCOPE.md](../SCOPE.md) says what stays out.

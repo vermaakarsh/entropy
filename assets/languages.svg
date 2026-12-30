@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="410" height="466" viewBox="0 0 410 466" role="img" aria-label="Languages, out of 8: JavaScript, TypeScript 8, Python 8, Go 8, Rust 7, Java, Kotlin 3, C#, Swift 2, Ruby, PHP 1, Everything else 1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <clipPath id="card"><rect width="410" height="466" rx="12"/></clipPath>
+  <g clip-path="url(#card)">
+    <rect width="410" height="466" fill="#1f2122"/>
+    <rect width="410" height="3" fill="#a5d3ff"/>
+    <text x="20" y="37" font-size="17" font-weight="600" fill="#f2f2f2">Languages</text>
+    <line x1="20" x2="390" y1="58" y2="58" stroke="#303335"/>
+    <text x="20" y="79" font-size="14" fill="#f2f2f2">JavaScript, TypeScript</text>
+    <text x="20" y="96" font-size="12" fill="#a3a5a7">node, Jest, Vitest, Mocha</text>
+    <text x="268" y="79" font-size="14" fill="#f2f2f2">8 of 8</text>
+    <circle cx="273" cy="93" r="5.5" fill="#a5d3ff"/><circle cx="289" cy="93" r="5.5" fill="#a5d3ff"/><circle cx="305" cy="93" r="5.5" fill="#a5d3ff"/><circle cx="321" cy="93" r="5.5" fill="#a5d3ff"/><circle cx="337" cy="93" r="5.5" fill="#a5d3ff"/><circle cx="353" cy="93" r="5.5" fill="#a5d3ff"/><circle cx="369" cy="93" r="5.5" fill="#a5d3ff"/><circle cx="385" cy="93" r="5.5" fill="#a5d3ff"/>
+    <line x1="20" x2="390" y1="108" y2="108" stroke="#303335"/>
+    <text x="20" y="129" font-size="14" fill="#f2f2f2">Python</text>
+    <text x="20" y="146" font-size="12" fill="#a3a5a7">pytest, unittest, ruff, mypy</text>
+    <text x="268" y="129" font-size="14" fill="#f2f2f2">8 of 8</text>
+    <circle cx="273" cy="143" r="5.5" fill="#a5d3ff"/><circle cx="289" cy="143" r="5.5" fill="#a5d3ff"/><circle cx="305" cy="143" r="5.5" fill="#a5d3ff"/><circle cx="321" cy="143" r="5.5" fill="#a5d3ff"/><circle cx="337" cy="143" r="5.5" fill="#a5d3ff"/><circle cx="353" cy="143" r="5.5" fill="#a5d3ff"/><circle cx="369" cy="143" r="5.5" fill="#a5d3ff"/><circle cx="385" cy="143" r="5.5" fill="#a5d3ff"/>
+    <line x1="20" x2="390" y1="158" y2="158" stroke="#303335"/>
+    <text x="20" y="179" font-size="14" fill="#f2f2f2">Go</text>
+    <text x="20" y="196" font-size="12" fill="#a3a5a7">go test, go vet, gofmt</text>
+    <text x="268" y="179" font-size="14" fill="#f2f2f2">8 of 8</text>
+    <circle cx="273" cy="193" r="5.5" fill="#a5d3ff"/><circle cx="289" cy="193" r="5.5" fill="#a5d3ff"/><circle cx="305" cy="193" r="5.5" fill="#a5d3ff"/><circle cx="321" cy="193" r="5.5" fill="#a5d3ff"/><circle cx="337" cy="193" r="5.5" fill="#a5d3ff"/><circle cx="353" cy="193" r="5.5" fill="#a5d3ff"/><circle cx="369" cy="193" r="5.5" fill="#a5d3ff"/><circle cx="385" cy="193" r="5.5" fill="#a5d3ff"/>
+    <line x1="20" x2="390" y1="208" y2="208" stroke="#303335"/>
+    <text x="20" y="229" font-size="14" fill="#f2f2f2">Rust</text>
+    <text x="20" y="246" font-size="12" fill="#a3a5a7">cargo test, clippy, rustfmt</text>
+    <text x="268" y="229" font-size="14" fill="#f2f2f2">7 of 8</text>
+    <circle cx="273" cy="243" r="5.5" fill="#a5d3ff"/><circle cx="289" cy="243" r="5.5" fill="#a5d3ff"/><circle cx="305" cy="243" r="5.5" fill="#a5d3ff"/><circle cx="321" cy="243" r="5.5" fill="#a5d3ff"/><circle cx="337" cy="243" r="5.5" fill="#a5d3ff"/><circle cx="353" cy="243" r="5.5" fill="#a5d3ff"/><circle cx="369" cy="243" r="5.5" fill="#a5d3ff"/><circle cx="385" cy="243" r="5.5" fill="#3a3d40"/>
+    <line x1="20" x2="390" y1="258" y2="258" stroke="#303335"/>
+    <text x="20" y="279" font-size="14" fill="#f2f2f2">Java, Kotlin</text>
+    <text x="20" y="296" font-size="12" fill="#a3a5a7">you name the test command</text>
+    <text x="268" y="279" font-size="14" fill="#f2f2f2">3 of 8</text>
+    <circle cx="273" cy="293" r="5.5" fill="#a5d3ff"/><circle cx="289" cy="293" r="5.5" fill="#a5d3ff"/><circle cx="305" cy="293" r="5.5" fill="#a5d3ff"/><circle cx="321" cy="293" r="5.5" fill="#3a3d40"/><circle cx="337" cy="293" r="5.5" fill="#3a3d40"/><circle cx="353" cy="293" r="5.5" fill="#3a3d40"/><circle cx="369" cy="293" r="5.5" fill="#3a3d40"/><circle cx="385" cy="293" r="5.5" fill="#3a3d40"/>
+    <line x1="20" x2="390" y1="308" y2="308" stroke="#303335"/>
+    <text x="20" y="329" font-size="14" fill="#f2f2f2">C#, Swift</text>
+    <text x="20" y="346" font-size="12" fill="#a3a5a7">you name the test command</text>
+    <text x="268" y="329" font-size="14" fill="#f2f2f2">2 of 8</text>
+    <circle cx="273" cy="343" r="5.5" fill="#a5d3ff"/><circle cx="289" cy="343" r="5.5" fill="#a5d3ff"/><circle cx="305" cy="343" r="5.5" fill="#3a3d40"/><circle cx="321" cy="343" r="5.5" fill="#3a3d40"/><circle cx="337" cy="343" r="5.5" fill="#3a3d40"/><circle cx="353" cy="343" r="5.5" fill="#3a3d40"/><circle cx="369" cy="343" r="5.5" fill="#3a3d40"/><circle cx="385" cy="343" r="5.5" fill="#3a3d40"/>
+    <line x1="20" x2="390" y1="358" y2="358" stroke="#303335"/>
+    <text x="20" y="379" font-size="14" fill="#f2f2f2">Ruby, PHP</text>
+    <text x="20" y="396" font-size="12" fill="#a3a5a7">you name the test command</text>
+    <text x="268" y="379" font-size="14" fill="#f2f2f2">1 of 8</text>
+    <circle cx="273" cy="393" r="5.5" fill="#a5d3ff"/><circle cx="289" cy="393" r="5.5" fill="#3a3d40"/><circle cx="305" cy="393" r="5.5" fill="#3a3d40"/><circle cx="321" cy="393" r="5.5" fill="#3a3d40"/><circle cx="337" cy="393" r="5.5" fill="#3a3d40"/><circle cx="353" cy="393" r="5.5" fill="#3a3d40"/><circle cx="369" cy="393" r="5.5" fill="#3a3d40"/><circle cx="385" cy="393" r="5.5" fill="#3a3d40"/>
+    <line x1="20" x2="390" y1="408" y2="408" stroke="#303335"/>
+    <text x="20" y="429" font-size="14" fill="#f2f2f2">Everything else</text>
+    <text x="20" y="446" font-size="12" fill="#a3a5a7">you name the test command</text>
+    <text x="268" y="429" font-size="14" fill="#f2f2f2">1 of 8</text>
+    <circle cx="273" cy="443" r="5.5" fill="#a5d3ff"/><circle cx="289" cy="443" r="5.5" fill="#3a3d40"/><circle cx="305" cy="443" r="5.5" fill="#3a3d40"/><circle cx="321" cy="443" r="5.5" fill="#3a3d40"/><circle cx="337" cy="443" r="5.5" fill="#3a3d40"/><circle cx="353" cy="443" r="5.5" fill="#3a3d40"/><circle cx="369" cy="443" r="5.5" fill="#3a3d40"/><circle cx="385" cy="443" r="5.5" fill="#3a3d40"/>
+  </g>
+</svg>
