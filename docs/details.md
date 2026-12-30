@@ -140,7 +140,7 @@ flowchart LR
   P -.-> C
 ```
 
-If you have other skill packs, `node scripts/doctor.mjs --dirs <skill folders>`, run in a clone of this
+If you have other skill packs, `node scripts/check-skills.mjs --clashes <skill folders>`, run in a clone of this
 repository, lists clashes.
 
 ## Not covered

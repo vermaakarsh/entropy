@@ -51,7 +51,7 @@ An idea stays open only if it clears **both** parts:
 
 If another pack already auto-triggers on design, test, review, or cleanup:
 
-1. Run `node scripts/doctor.mjs --dirs <skill-roots...>`.
+1. Run `node scripts/check-skills.mjs --clashes <skill-roots...>`.
 2. Disable the overlapping model-invoked skills (and any parent orchestrator that
    loads them) in that harness.
 3. If the team will not disable the other pack, invoke `entropy` skills by name

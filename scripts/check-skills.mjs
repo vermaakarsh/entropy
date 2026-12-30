@@ -6,6 +6,7 @@
  *   node scripts/check-skills.mjs [--root <dir>]
  *   node scripts/check-skills.mjs --negative <dir>
  *   node scripts/check-skills.mjs --classify <files...>
+ *   node scripts/check-skills.mjs --clashes <skill folders...>   other packs that want the same work; only reads
  */
 import {
   existsSync,
@@ -13,7 +14,7 @@ import {
   readFileSync,
   statSync,
 } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMain } from "./rules.mjs";
 
@@ -51,6 +52,7 @@ export function parseArgs(argv) {
     root: DEFAULT_ROOT,
     classify: null,
     negative: null,
+    clashes: null,
     json: false,
   };
   const rest = [];
@@ -61,7 +63,9 @@ export function parseArgs(argv) {
     else if (a === "--json") out.json = true;
     else if (a === "--classify") {
       out.classify = [];
-    } else if (a === "--help" || a === "-h") out.help = true;
+    } else if (a === "--clashes") out.clashes = [];
+    else if (a === "--help" || a === "-h") out.help = true;
+    else if (out.clashes) out.clashes.push(resolve(a));
     else if (out.classify) out.classify.push(a);
     else rest.push(a);
   }
@@ -487,12 +491,154 @@ export function runNegativeSuite(negativeRoot, denylist) {
   return { ok: results.every((r) => r.ok) && results.length > 0, results };
 }
 
+// ------------------------------------------------- clashes with other skill packs
+
+/** Other packs write ordinary YAML, so read only the few keys needed, and leniently. */
+function readHeader(text) {
+  const block = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
+  if (!block) throw new Error("no frontmatter");
+  const get = (key) => {
+    const m = new RegExp(`^${key}:[ \\t]*(?:[>|][+-]?[ \\t]*)?(.*(?:\\r?\\n[ \\t]+.*)*)`, "m").exec(block);
+    return m ? m[1].replace(/\s+/g, " ").trim().replace(/^(["'])(.*)\1$/, "$2") : "";
+  };
+  if (!get("description")) throw new Error("no description");
+  return { name: get("name"), description: get("description"), disable: get("disable-model-invocation") === "true" };
+}
+
+const ENTROPY_NAMES = new Set(["shape", "prove", "vet", "prune"]);
+const TRIGGER_HINTS = [
+  { skill: "shape", words: ["design", "architect", "domain", "prototype", "module"] },
+  { skill: "prove", words: ["test", "tdd", "verify", "diagnos", "bug"] },
+  { skill: "vet", words: ["review", "pull request", "pr "] },
+  { skill: "prune", words: ["deslop", "prune", "cleanup", "refactor", "dead code"] },
+];
+
+function findSkillFiles(dir, acc = []) {
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) return acc;
+  const skill = join(dir, "SKILL.md");
+  if (existsSync(skill)) {
+    acc.push(skill);
+    return acc;
+  }
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory() && entry.name !== "node_modules" && entry.name !== ".git") {
+      findSkillFiles(join(dir, entry.name), acc);
+    }
+  }
+  return acc;
+}
+
+function loadSkills(dirs) {
+  const skills = [];
+  for (const dir of dirs) {
+    for (const file of findSkillFiles(dir)) {
+      try {
+        const header = readHeader(readFileSync(file, "utf8"));
+        skills.push({ file, dir, ...header, name: header.name || basename(resolve(file, "..")) });
+      } catch (err) {
+        skills.push({
+          file,
+          dir,
+          name: basename(resolve(file, "..")),
+          description: "",
+          error: err.message,
+        });
+      }
+    }
+  }
+  return skills;
+}
+
+function hintHits(description, skillName) {
+  const text = `${skillName} ${description}`.toLowerCase();
+  return TRIGGER_HINTS.filter((h) => h.words.some((w) => text.includes(w))).map((h) => h.skill);
+}
+
+export function scanOverlap(dirs) {
+  const skills = loadSkills(dirs);
+  const findings = [];
+
+  for (let i = 0; i < skills.length; i++) {
+    for (let j = i + 1; j < skills.length; j++) {
+      const a = skills[i];
+      const b = skills[j];
+      if (a.name === b.name) {
+        findings.push({
+          kind: "name-collision",
+          a: a.file,
+          b: b.file,
+          detail: `duplicate skill name "${a.name}"`,
+        });
+      }
+      if (a.description && b.description) {
+        const score = jaccard(a.description, b.description);
+        if (score >= 0.3) {
+          findings.push({
+            kind: "description-overlap",
+            a: a.file,
+            b: b.file,
+            jaccard: Number(score.toFixed(3)),
+            detail: `Jaccard ${score.toFixed(3)} >= 0.3`,
+          });
+        }
+      }
+    }
+  }
+
+  for (const skill of skills) {
+    if (ENTROPY_NAMES.has(skill.name)) continue;
+    if (skill.disable) continue;
+    const hits = hintHits(skill.description, skill.name);
+    for (const owned of hits) {
+      findings.push({
+        kind: "trigger-quarantine",
+        a: skill.file,
+        detail: `"${skill.name}" looks model-invoked and overlaps entropy "${owned}"`,
+        owned,
+      });
+    }
+  }
+
+  const guidance = [
+    "This scan is read-only. It never edits harness config.",
+    "If another pack auto-triggers on design, test, review, or cleanup:",
+    "  1. Disable those model-invoked skills in the harness skill settings.",
+    "  2. Disable any parent orchestrator that loads the overlapping pack.",
+    "  3. If the team will not disable the other pack, invoke entropy skills by name only.",
+    "Never leave two model-invoked skills enabled for the same trigger moment.",
+    "Harness notes:",
+    "  - Claude Code / compatible: disable the skill or set disable-model-invocation on the other pack.",
+    "  - OpenAI-style agents: set policy.allow_implicit_invocation: false on the overlapping skill.",
+    "  - Cursor-style agents: disable the overlapping skill or its parent rule/plugin.",
+  ];
+
+  return { skills: skills.map((s) => ({ name: s.name, file: s.file, disable: !!s.disable, error: s.error })), findings, guidance };
+}
+
+/** Prints what clashes. Input that could not be read is an error, never a clean result. */
+function clashes(dirs, json) {
+  const report = scanOverlap(dirs);
+  const unread = report.skills.filter((s) => s.error);
+  const blind = unread.length > 0 || report.skills.length === 0;
+  if (json) console.log(JSON.stringify(report, null, 2));
+  else {
+    console.log(`clashes: scanned ${report.skills.length} skill(s) in ${dirs.length} folder(s)`);
+    for (const s of unread) console.log(`- unread: ${s.file}: ${s.error}`);
+    if (blind) console.log("clashes: ERROR, some or all input could not be read, so this is not a clean result");
+    else if (!report.findings.length) console.log("clashes: none found");
+    for (const f of report.findings) console.log([`- ${f.kind}: ${f.detail}`, f.a, f.b].filter(Boolean).join("\n    "));
+    console.log(`\n${report.guidance.join("\n")}`);
+  }
+  return blind ? 2 : 0;
+}
+
 function printHelp() {
   console.log(`check-skills.mjs — packaging, contracts, classifier
 
   node scripts/check-skills.mjs [--root <dir>] [--json]
   node scripts/check-skills.mjs --negative <dir>
   node scripts/check-skills.mjs --classify <files...>
+  node scripts/check-skills.mjs --clashes <skill folders...>
 `);
 }
 
@@ -504,6 +650,11 @@ export function main(argv = process.argv.slice(2)) {
   }
   if (args.unknown) {
     console.error(`unknown arguments: ${args.unknown.join(" ")}`);
+    return 2;
+  }
+  if (args.clashes) {
+    if (args.clashes.length) return clashes(args.clashes, args.json);
+    console.error("--clashes needs the folders where your agent finds skills");
     return 2;
   }
   if (args.classify) {
