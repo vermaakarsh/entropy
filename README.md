@@ -41,7 +41,7 @@ The amber steps are entropy's; the rest stays as you know it. The gate compares 
 
 <p>
 <img src="assets/languages.svg" width="410" alt="Languages, out of 8: JavaScript, TypeScript 8, Python 8, Go 8, Rust 7, Java, Kotlin 3, C#, Swift 2, Ruby, PHP 1, Everything else 1">
-<img src="assets/work.svg" width="410" alt="Kinds of work, out of 8: Libraries, command-line tools 8, Backend, APIs 7, Agents, prompts 7, Front end 7, Machine learning code 6, Data notebooks 3, Mobile apps 3, Infrastructure as code 2">
+<img src="assets/work.svg" width="410" alt="Kinds of work, out of 8: Libraries, command-line tools 8, Backend, APIs 7, Front end 7, Agents, prompts 6, Machine learning code 6, Data notebooks 3, Mobile apps 3, Infrastructure as code 2">
 </p>
 
 Each dot is one of eight things that entropy does there. [The lists behind the dots](docs/details.md#what-it-fits)

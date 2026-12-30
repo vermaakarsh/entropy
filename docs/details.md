@@ -70,21 +70,22 @@ the marks were tried one by one.
 
 **Kinds of work.** This is our own judgement, for projects in one of the first four languages where the work allows it:
 
-| | Libraries, command-line tools | Backend, APIs | Agents, prompts | Front end | Machine learning code | Data notebooks | Mobile apps | Infrastructure as code |
+| | Libraries, command-line tools | Backend, APIs | Front end | Agents, prompts | Machine learning code | Data notebooks | Mobile apps | Infrastructure as code |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
 | Finds a key or password in the change | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Fails when one of your checks is red | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Notices dropped or skipped tests | ✅ | ✅ | ✅ | ✅ | ✅ | – | – | – |
 | Notices checks being turned off | ✅ | ✅ | ✅ | ✅ | ✅ | – | – | – |
-| Runs the test of a fix on the old code | ✅ | ✅ | ✅ | ✅ | ✅ | – | – | – |
+| Runs the test of a fix on the old code | ✅ | ✅ | ✅ | – | ✅ | – | – | – |
 | Measures if a new version is better | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | – |
-| Runs the old version with little extra setup | ✅ | – | – | ✅ | – | – | – | – |
-| Can judge the result, not only the code | ✅ | ✅ | ✅ | – | – | – | – | – |
-| **Dots** | **8** | **7** | **7** | **7** | **6** | **3** | **3** | **2** |
+| Runs the old version with little extra setup | ✅ | – | ✅ | – | – | – | – | – |
+| Can judge the result, not only the code | ✅ | ✅ | – | ✅ | – | – | – | – |
+| **Dots** | **8** | **7** | **7** | **6** | **6** | **3** | **3** | **2** |
 
 - **Backend:** the old version runs next to the new one, so give it a database of its own.
 - **Agents and prompts:** `climb.mjs` compares two versions over a set of scored cases, several times each. It calls the
-  model through your own command.
+  model through your own command. A fix that only changes a prompt in a text file, such as `.md` or `.yaml`, is not tried
+  on the old version.
 - **Front end:** unit tests are counted, browser tests of Playwright and Cypress are not. Looks are for a person.
 - **Machine learning:** the code is held like any other code. `climb.mjs` compares any number that a command prints, such
   as accuracy, but runs each version at least three times, so use a short evaluation, not a full training.
