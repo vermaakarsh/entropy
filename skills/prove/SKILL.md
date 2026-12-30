@@ -22,7 +22,8 @@ Tests on tidy data do not show that real use works. Before calling a change done
 1. Follow the repo's own `verify` recipe, the one nearest the files you touched. If there is
    none, write one: how to start it, how to tell it is up, the user's path through it.
 2. Take the path the user took, through the same entry point, with data shaped like real data.
-3. Try to break it: odd or huge input, stopping halfway, the same action twice, the feature off.
+3. Try to break it: odd or huge input, stopping halfway, the same action twice, the feature off. Take away what it
+   needs, such as the network or the database, then give it back: does it say so, and does it recover?
 4. Read the result back from where it is stored. "Saved" on screen is a claim.
 5. Report the commands and what they showed. If it did not start, give the error.
 
@@ -40,6 +41,10 @@ Banned anti-patterns:
 - **vacuously true** — passes on an empty fixture or because nothing ran
 
 Never weaken a test to make it pass.
+
+Then ask whether the tests would notice a bug: `node .entropy/gate.mjs mutate -- <quick test command>` plants some in the
+lines you changed. For each that no test noticed, add the missing case, or say why it makes no difference. Do not
+write a test that only repeats the code to silence it. Run it only where the tests reach nothing real.
 
 ## Diagnosis
 

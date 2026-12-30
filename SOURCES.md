@@ -13,6 +13,9 @@ Read on 24 December 2026.
 | Lauren Tan: [poteto.fyi](https://poteto.fyi/en/) and [pstack](https://github.com/cursor/plugins) | Programs decide state, models only help resolve it; fix the environment, not the contributor. No single tool of theirs with a model switch was found; `--advise` is our own form of the idea. pstack gives each role a model and a reasoning level, reviews with a panel of several vendors, and moves all levels with one budget; the table in `vet` keeps the roles and leaves the names out |
 | [mattpocock/skills](https://github.com/mattpocock/skills) | Test anti-patterns, two review axes, deep modules, a scope file with an observed-failure bar |
 | [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill), seen through the [super-board maps](https://erictechpro.github.io/super-board/security-audit/) | Findings checked against a schema by a plain script; no boundary, no finding. Only the map's labels were read |
+| Lauren Tan's [slides on mechanical enforcement](https://x.com/poteto/status/2137749795133354178) | Plant bugs before the merge and see whether they are caught |
+| Google on planted bugs in review: [what it learned](https://arxiv.org/abs/2102.11378) and [does it improve tests](https://arxiv.org/abs/2103.07189) | Only changed lines, one bug a line, skip lines nobody would test, show the edit and never a score |
+| [cargo-mutants](https://mutants.rs/), [StrykerJS](https://stryker-mutator.io/), [gremlins](https://gremlins.dev/) | Run the tests without a bug first, a time limit from that run, a broken build is no catch, tests may reach real files |
 | The owner's design record, hill-climbing notes and private engineering records | The failures behind most checks here: hand-typed results, tests that cannot fail, twelve-round reviews, scores against self-written labels. Reworded, with no code, names or data |
 
 ## Numbers in the text
