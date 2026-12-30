@@ -12,6 +12,7 @@ const work = {
   constant: "export const work = () => 1;\n",
   linear: "export function work(n) {\n  let x = 1;\n  for (let i = 0; i < n * 400; i++) x = (x * 31 + i) % 1000003;\n  return x;\n}\n",
   square: "export function work(n) {\n  let x = 1;\n  for (let i = 0; i < n; i++) for (let k = 0; k < n; k++) x = (x * 31 + k) % 1000003;\n  return x;\n}\n",
+  gap: "export function work(n) {\n  if (n > 1 && n < 1000) for (;;);\n  let x = 1;\n  for (let i = 0; i < n * 100000; i++) x = (x * 31 + i) % 1000003;\n  return x;\n}\n",
   cliff: "export function work(n) {\n  if (n > 3000) for (;;);\n  let x = 1;\n  for (let i = 0; i < n * 5000; i++) x = (x * 31 + i) % 1000003;\n  return x;\n}\n",
   even: "export function work(n) {\n  let x = 1;\n  for (let i = 0; i < n * 20000; i++) x = (x * 31 + i) % 1000003;\n  return x;\n}\n",
   fragile: "export function work(n) {\n  if (n > 20000) throw new Error('out of room');\n  let x = 1;\n  for (let i = 0; i < n * 9000; i++) x = (x * 31 + i) % 1000003;\n  return x;\n}\n",
@@ -95,6 +96,12 @@ describe("grow compares how the cost of two versions grows", () => {
     const r = await settled(() => measure(dir, { patience: 1500, enough: 300 }));
     assert.equal(r.verdict, "FAIL", JSON.stringify(r));
     assert.match(`${r.reason} ${r.warnings}`, /over 1.5 seconds for 4000/);
+  });
+
+  it("does not count a repeat that ran out of time as a time", async () => {
+    const dir = repo(null, "gap");
+    const r = await measure(dir, { from: 1000, to: 1000, atMost: 1.5, patience: 1500 });
+    assert.deepEqual([r.verdict, /over 1.5 seconds/.test(r.reason)], ["INVALID", true], JSON.stringify(r));
   });
 
   it("judges code that has not changed only by a limit", async () => {
@@ -189,27 +196,32 @@ describe("the arithmetic of growth", () => {
     assert.equal(judgeStuck({ ...old, stuck: { n: 128_000, ms: 29_900 } }, now).verdict, "FAIL", "but only at a far larger size");
     assert.equal(judgeStuck(old, { largest: 2000, took: 20_000, stuck: { n: 4000, ms: 29_900 } }), null, "twice as long is no more than before");
     assert.equal(judgeStuck(old, { largest: 2000, took: 100 }), null);
+    assert.equal(judgeStuck({ largest: 64_000, took: 10, powers: null }, now).verdict, "FAIL", "the old one did sixteen times as much in a moment");
+    assert.equal(judgeStuck({ largest: 2000, took: 10, powers: null }, now), null, "the old one never got that far");
   });
 
-  it("knows what a machine cannot do, where one version is too quick to measure", () => {
+  it("does not guess where one version is too quick to measure", () => {
     const quick = (largest, took) => ({ largest, took, powers: null });
     const slow = (largest, took, p) => ({ largest, took, powers: [p, p, p] });
     const say = (old, now, atMost) => judgeQuick(old, now, atMost).verdict;
-    // Eight million in 63 ms leaves no time for a square. This is what entropy's own slow pattern looked like.
-    assert.equal(say(quick(8_192_000, 63), slow(16_000, 1270, 1.98)), "FAIL");
+    // Longer for a tiny part of the items, and steep by itself.
+    assert.equal(say(quick(8_192_000, 24), slow(128_000, 638, 1.87)), "FAIL");
+    assert.equal(say(quick(8_192_000, 24), slow(4_096_000, 600, 1.05)), "INCONCLUSIVE", "slower, but it may grow alike");
+    assert.equal(say(quick(8_192_000, 24), slow(4_096_000, 600, 1.9)), "INCONCLUSIVE", "not far enough apart to say");
+    assert.equal(say(quick(2_000, 24), slow(128_000, 638, 1.87)), "INCONCLUSIVE", "the old one broke down early");
+    assert.equal(say(quick(8_192_000, 24), slow(128_000, 638, 1.87), 1.5), "FAIL", "over the limit that was set");
+    // Up to eight million it hardly takes any time. However it grows, that does not matter there.
     assert.equal(say(slow(16_000, 1270, 1.98), quick(8_192_000, 26)), "PASS");
     assert.equal(say(slow(16_000, 1270, 1.98), quick(8_192_000, 0)), "PASS", "the old version shows that the size is used");
-    // Slower, but it may still grow alike.
-    assert.equal(say(quick(8_192_000, 0), slow(4_096_000, 600, 1.05)), "INCONCLUSIVE");
-    assert.equal(say(quick(8_192_000, 60), quick(8_192_000, 70)), "PASS", "both too quick to matter");
+    assert.equal(say(quick(8_192_000, 30), quick(8_192_000, 40)), "PASS");
+    assert.equal(say(null, quick(8_192_000, 40), 1.5), "PASS");
+    // A square of small steps takes 99 ms for as many. That says nothing about how it grows.
+    assert.equal(say(null, quick(8_192_000, 99), 1.5), "INCONCLUSIVE");
+    assert.equal(say(quick(8_192_000, 30), quick(8_192_000, 99)), "INCONCLUSIVE");
+    assert.equal(say(quick(4_000, 8), quick(4_000, 40)), "INCONCLUSIVE", "a few thousand are too few to say so");
+    assert.equal(say(slow(16_000, 600, 2), quick(2_000, 40)), "INCONCLUSIVE");
     assert.equal(say(quick(8_192_000, 2), quick(8_192_000, 3)), "INCONCLUSIVE", "nothing shows that the size is used");
-    assert.equal(say(quick(4_000, 8), quick(4_000, 88)), "INCONCLUSIVE", "a square would fit into 88 ms at this size");
-    assert.equal(say(slow(4_000, 150, 1), quick(4_000, 60)), "INCONCLUSIVE");
-    assert.equal(say(slow(16_000, 600, 2), quick(2_000, 40)), "INCONCLUSIVE", "it broke down before it got as far");
-    assert.equal(say(null, quick(8_192_000, 60)), "INCONCLUSIVE");
-    assert.equal(say(null, quick(8_192_000, 60), 1.5), "PASS");
-    assert.equal(say(null, quick(2_000, 60), 1.5), "INCONCLUSIVE", "too small a size to know");
     assert.equal(say(null, quick(8_192_000, 3), 1.5), "INCONCLUSIVE");
-    assert.equal(say(quick(8_192_000, 63), slow(16_000, 1270, 1.2), 1.1), "FAIL", "over the limit that was set");
+    assert.equal(say(null, quick(8_192_000, 40)), "INCONCLUSIVE", "neither a limit nor an earlier version");
   });
 });

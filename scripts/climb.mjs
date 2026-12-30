@@ -351,7 +351,7 @@ const COUNTS = 25; // Less than this drowns in the noise of a clock.
 const PATIENCE = 30_000;
 const REPEATS = 3;
 const STEEPER = 0.5;
-const DOES = 1e7; // What a processor gets done in a ms, at the very most.
+const MANY = 1_000_000; // Whoever handles this many in a moment has no growth that matters there.
 
 /** The power p in "time grows like n^p", from the first to the last of `points` that a clock can tell from nothing. */
 export function power(points) {
@@ -363,9 +363,6 @@ export function power(points) {
 
 const twice = (p) => `${(2 ** p).toFixed(1)} times as long`;
 const spent = ({ largest, took }) => `${Math.max(0, Math.round(took))} ms for ${largest}`;
-/** The most that the power can be: whoever handles a million in 60 ms had no time for a square of steps. */
-const ceiling = ({ largest, took }) => Math.log(Math.max(took, COUNTS) * DOES) / Math.log(largest);
-
 /** Is it steeper than before, or than allowed? Every repeat has to agree, or the machine was too restless to tell. */
 export function judgeGrowth({ before, after, atMost }) {
   const now = `twice the input takes ${twice(median(after))}`;
@@ -377,24 +374,25 @@ export function judgeGrowth({ before, after, atMost }) {
   return ask(after.map((p, i) => p - before[i] >= STEEPER), both, both);
 }
 
-/** The same question where one version, or both, is too quick to measure up to the largest size (its `powers` are null). */
+/**
+ * The same question where one version, or both, is too quick to measure up to the largest size (its `powers` are
+ * null). One time says nothing about growth: a square of small steps is quick as well. So this goes by what was seen.
+ */
 export function judgeQuick(old, now, atMost) {
   const unsure = (reason) => ({ verdict: "INCONCLUSIVE", reason });
   if (now.powers) {
     const limit = atMost && judgeGrowth({ before: null, after: now.powers, atMost });
     if (limit && limit.verdict !== "PASS") return limit;
     const facts = `it takes ${spent(now)}, before it took ${spent(old)}`;
-    if (now.powers.every((p) => p - ceiling(old) >= STEEPER)) return { verdict: "FAIL", reason: `${facts}; twice the input takes ${twice(median(now.powers))}` };
-    return unsure(`${facts}; it is slower, but whether it also grows faster cannot be told. Go on with a larger --to`);
+    // Longer than before for an eighth of the items or less, and steep by itself.
+    const worse = now.took > old.took && now.largest * 8 <= old.largest && now.powers.every((p) => p >= 1 + STEEPER);
+    return worse ? { verdict: "FAIL", reason: `${facts}; twice the input takes ${twice(median(now.powers))}` } : unsure(`${facts}; whether it also grows faster cannot be told. Go on with a larger --to`);
   }
   // Something has to show that the command uses the size at all.
   if (now.took < COUNTS && !(old?.powers || old?.took >= COUNTS)) return unsure(`it takes ${spent(now)}, too little to measure; does the command use {n}? If it is just fast, go on with a larger --to`);
-  const tooSmall = unsure(`it takes ${spent(now)}, too small a size to tell how it grows; go on with a larger --to`);
-  if (atMost) return ceiling(now) <= atMost ? { verdict: "PASS", reason: `it takes ${spent(now)}, too little to be over n^${atMost}` } : tooSmall;
-  if (!old) return unsure(`it takes ${spent(now)}; there is no earlier version to compare with, so name a limit, such as --at-most 1.5`);
-  if (now.largest < old.largest) return unsure(`it takes ${spent(now)} and got no further, before it took ${spent(old)}`);
-  const room = (old.powers ? median(old.powers) : 1) + STEEPER;
-  return ceiling(now) < room ? { verdict: "PASS", reason: `it takes ${spent(now)}, before it took ${spent(old)}` } : tooSmall;
+  if (!old && !atMost) return unsure(`it takes ${spent(now)}; there is no earlier version to compare with, so name a limit, such as --at-most 1.5`);
+  if (now.took < 2 * COUNTS && now.largest >= MANY) return { verdict: "PASS", reason: `it takes ${spent(now)}, so up to there its growth does not matter${old ? `; before it took ${spent(old)}` : ""}` };
+  return unsure(`it takes ${spent(now)}, too little to tell how it grows; go on with a larger --to`);
 }
 
 /** The new version ran out of time one size further. How steep is that at least? Null if it proves nothing. */
@@ -404,7 +402,8 @@ export function judgeStuck(old, now, atMost) {
   const facts = `it takes over ${+(now.stuck.ms / 1000).toFixed(1)} seconds for ${now.stuck.n}, after ${spent(now)}`;
   if (atMost && least > atMost) return { verdict: "FAIL", reason: `${facts}, and n^${atMost} was the limit` };
   if (!old || old.stuck?.n <= now.stuck.n) return null;
-  return least - (old.powers ? median(old.powers) : ceiling(old)) >= STEEPER ? { verdict: "FAIL", reason: `${facts}; before it took ${spent(old)}` } : null;
+  // Too quick to measure, and it got at least as far: then that is all there is to say.
+  return (old.powers ? least - median(old.powers) >= STEEPER : old.largest >= now.stuck.n) ? { verdict: "FAIL", reason: `${facts}; before it took ${spent(old)}` } : null;
 }
 
 /**
@@ -521,23 +520,26 @@ export async function grow({ cwd, base: named, command, from = 1_000, to = 10_00
 
 /** Measure the three largest sizes of every side that is slow enough, a few times and in turns. */
 async function repeat(sides, time) {
-  const slow = sides.filter((side) => side.took >= 4 * COUNTS);
-  for (const side of sides) Object.assign(side, slow.includes(side) ? { powers: [], rounds: [] } : { powers: null, times: [[side.largest, side.took]] });
+  // Half the size has to be seen as well. If it is not, one time is all there is, and that is no growth.
+  const slow = sides.filter((side) => side.took >= 2 * COUNTS);
+  for (const side of sides) Object.assign(side, { powers: slow.includes(side) ? [] : null, rounds: [], times: [[side.largest, side.took]] });
   for (let i = 0; i < REPEATS; i++) {
     // In turns, so that a machine that slows down does so for both.
     for (const side of i % 2 ? [...slow].reverse() : slow) {
       const points = [];
       for (const n of [side.largest / 4, side.largest / 2, side.largest]) {
         const ran = await time(side, n);
-        if (ran.failed) throw invalid(`a run that worked before failed when it was repeated, at ${n}: ${ran.failed}`);
+        if (ran.failed || ran.slow) throw invalid(`it handled ${side.largest}, but at ${n} ${ran.failed ? `it failed: ${ran.failed}` : `it takes over ${Math.round(ran.ms / 100) / 10} seconds`}`);
         points.push([n, ran.ms - side.idle]);
       }
       side.rounds.push(points);
       side.powers.push(power(points.filter(([, ms]) => ms >= COUNTS)));
     }
   }
-  if (slow.some((side) => side.powers.includes(null))) throw invalid("a run that took long enough before was too quick when it was repeated; try again");
-  for (const side of slow) side.times = side.rounds[0].map(([n], i) => [n, median(side.rounds.map((points) => points[i][1]))]);
+  for (const side of slow) {
+    if (side.powers.includes(null)) side.powers = null;
+    else side.times = side.rounds[0].map(([n], i) => [n, median(side.rounds.map((points) => points[i][1]))]);
+  }
 }
 
 const GROWTH = { PASS: 0, FAIL: 1, INVALID: 2, INCONCLUSIVE: 3 };
@@ -558,7 +560,7 @@ async function growMain(args) {
   const result = await grow({ ...options, cwd: resolve(options.cwd) });
   if (json) console.log(JSON.stringify(result, null, 2));
   else {
-    const line = (name, side) => side && console.log(`  ${name.padEnd(7)} ${side.power === null ? "too quick" : `n^${side.power.toFixed(2)}`}   ${side.times.map(([n, ms]) => `${n}: ${(ms / 1000).toFixed(2)} s`).join("   ")}`);
+    const line = (name, side) => side && console.log(`  ${name.padEnd(7)} ${side.power === null ? "n^?   " : `n^${side.power.toFixed(2)}`}   ${side.times.map(([n, ms]) => `${n}: ${(Math.max(0, ms) / 1000).toFixed(2)} s`).join("   ")}`);
     line("before", result.before);
     line("now", result.after);
     for (const w of result.warnings) console.log(`  WARN ${w}`);
