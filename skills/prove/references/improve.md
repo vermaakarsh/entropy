@@ -64,6 +64,8 @@ try, 4 for the second and 7 for the twentieth.
 - Hold the model, tools, permissions, time limit and cases fixed. Re-baseline when the model
   changes, and try removing old scaffolding.
 - Keep permissions, budgets and the exam outside what the loop may edit.
+- The agent under test must not see that it is a test: not in its prompt, its folder names or its files. A model that
+  judges must not know which version it reads.
 - A repair that fires three times is an unfixed cause, not a working fix.
 - Test the rare path on a copy with the fault injected. Three clean runs still allow a 63% failure rate.
 - Slow the loop down once results stop moving.

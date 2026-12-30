@@ -2,7 +2,6 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { codeOnly, plan } from "../scripts/mutate.mjs";
 import { git, initGit, REPO_ROOT, runNode, tmpDir, write } from "./helpers.mjs";
@@ -55,12 +54,13 @@ describe("mutate plants bugs that tests should notice", () => {
   it("works on a private copy, with changes that are not committed, and leaves nothing behind", () => {
     const dir = repo(SRC, 'it("adult", () => assert.equal(adult(30), true));');
     const before = git(dir, ["status", "--porcelain"]);
-    const copies = () => readdirSync(tmpdir()).filter((n) => n.startsWith("entropy-copy-")).length;
-    const there = copies();
-    assert.equal(mutate(dir).report.planted, 1);
+    // A folder of its own, since other tests make copies at the same time.
+    const temporary = tmpDir("mu-tmp-");
+    const run = spawnSync(process.execPath, [GATE, "mutate", "--cwd", dir, "--json"], { encoding: "utf8", env: { ...process.env, TMPDIR: temporary } });
+    assert.equal(JSON.parse(run.stdout).planted, 1, run.stdout + run.stderr);
     assert.equal(readFileSync(join(dir, "src/age.js"), "utf8"), SRC);
     assert.equal(git(dir, ["status", "--porcelain"]), before);
-    assert.ok(copies() <= there);
+    assert.deepEqual(readdirSync(temporary), []);
     assert.ok(!existsSync(join(dir, ".git/index.lock")));
   });
 
