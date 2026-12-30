@@ -14,18 +14,20 @@ guide your coding agent while it designs, tests and reviews.
 ## Where it fits in a pull request
 
 ```mermaid
-flowchart LR
-  A["Write the change<br/>you or an agent"] --> B{"Gate<br/>on your machine"}
-  B -- passes --> C["Open the<br/>pull request"]
-  C --> D{"Gate<br/>in CI"}
-  D -- passes --> E["Review"]
+flowchart TD
+  A["You or your agent write the change"] --> B["Gate on your machine"]
+  B -- passes --> C["Open the pull request"]
+  C --> D["Gate in CI"]
+  D -- passes --> E["Review, with the vet skill"]
   E -- approved --> F["You merge"]
   B -- fails --> A
   D -- fails --> A
   E -- findings --> A
+  classDef entropy fill:#f5a524,stroke:#b45309,color:#1c1917
+  class B,D,E entropy
 ```
 
-The gate compares your branch with the one it will merge into:
+The amber steps are entropy's; the rest stays as you know it. The gate compares your branch with the one it will merge into:
 
 | A change that… | Result |
 |---|---|
@@ -97,9 +99,9 @@ This is what it says, shortened, when a change adds a key and drops a test:
 ```
   PASS       test: 2 ran, 0 skipped, base ran 3
   FINDING cart.js:2 [aws-access-key] secret: aws-access-key
-          fix: Remove the value, rotate it, and read it from the environment or a secret store. …
+          fix: Remove the value, rotate it, and read it from the environment …
   FINDING [tests-dropped] test ran 2 tests and skipped 0, the base ran 3 and skipped 0
-          fix: Restore the tests, or say why they went or are skipped in a commit line `Tests-Removed: <reason>`.
+          fix: Restore the tests, or say why in a commit line `Tests-Removed: …`
 gate: FAIL (aws-access-key) head=2d6cc6e6b7e2 base=main@f720aeb tree=90133858c3c3
 ```
 
