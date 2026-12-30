@@ -1,7 +1,7 @@
 # entropy in detail
 
 [What the gate holds](#what-the-gate-holds) · [What it fits](#what-it-fits) ·
-[The programs](#the-programs) · [Reviews in CI](#reviews-in-ci) ·
+[The programs](#the-programs) · [Planted bugs](#planted-bugs) · [Reviews in CI](#reviews-in-ci) ·
 [Your own rules](#your-own-rules) · [Using a model](#using-a-model) · [How the skills work together](#how-the-skills-work-together) ·
 [Not covered](#not-covered) · [How this repository is checked](#how-this-repository-is-checked)
 
@@ -97,10 +97,40 @@ the marks were tried one by one.
 | --- | --- | --- |
 | `gate.mjs run` | Can this exact tree go to review? | 0 PASS, 1 FAIL, 2 could not decide, 3 a copy of the base is red as well |
 | `gate.mjs review` | Is this exact tree approved, and what is open? | the same |
+| `gate.mjs mutate [-- <test command>]` | Would a test notice a bug in the lines this change adds? | 0 it could look, whatever it found, 2 it could not |
 | `climb.mjs <spec.json>` | Is this version better? | 0 KEEP, 1 REVERT, 2 INVALID, 3 INCONCLUSIVE |
 
 Each `<file>.mjs` runs with `node`: from `.entropy/` in your project, or from `scripts/` in a clone of this
 repository.
+
+## Planted bugs
+
+`gate.mjs mutate` takes the lines that your change adds or edits, committed or not. In each it plants one small bug, in a
+private copy, and runs your tests. A bug that no test notices is shown with the line before and after. No model is
+involved, and it cannot fail a change: some bugs make no difference, and only a person can tell.
+
+- **Which command.** Name a quick one after `--`, such as `-- npx vitest run src/cart`. Without it, every test check in
+  `gate.json` runs, once for each bug. It stops at 20 bugs or 10 minutes; `--max` and `--minutes` change that, and it says
+  how many lines it left out.
+- **Which bugs.** In every language: a limit off by one, a condition turned round, `and` for `or`, a call left out. And
+  the slips that belong to one language:
+
+  | | |
+  |---|---|
+  | JavaScript, TypeScript | `??` as `\|\|`, a lost `await`, sorting the caller's own list, `.sort()` without a rule |
+  | Python | `if x` for `if x is not None`, `/` for `//`, a `range` one short, an error not raised |
+  | Go | `return nil` for `return err`, a missing key taken for zero, a list shared instead of copied |
+  | Rust | `..` for `..=`, sums that wrap round, `as` for `try_from`, a dropped error |
+
+- **What it leaves alone.** Tests, generated files, text, comments, lines that log, wait or size something, and lines that
+  delete, stop or start things.
+- **When it knows better than to answer.** A bug that keeps the code from building counts as neither noticed nor missed.
+  If no test ever reads a file, it says so once. If the tests are red without a bug, before or after, the result is an error.
+- **Take care.** Your tests run with broken code. If they reach a real database, a real account or files outside the
+  project, a planted bug reaches them too. Point them at something disposable first.
+
+Whether the software itself recovers when a service is gone or it is stopped halfway is another question. It needs a way
+to break that project's own surroundings, so the skill `prove` asks for it.
 
 ## Reviews in CI
 

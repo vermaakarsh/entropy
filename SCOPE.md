@@ -2,7 +2,7 @@
 
 `entropy` owns four software-engineering jobs: `shape`, `prove`, `vet`, and `prune`.
 What a program can decide lives in `scripts/`, not in prose: the gate and review rounds in
-`gate.mjs`, measurement in `climb.mjs`. No script calls a model unless asked with `--advise`,
+`gate.mjs`, measurement in `climb.mjs`, planted bugs in `mutate.mjs`. No script calls a model unless asked with `--advise`,
 and a model's opinion never changes a result.
 
 ## The bar

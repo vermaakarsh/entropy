@@ -4,6 +4,7 @@
  *
  *   gate.mjs init   [--cwd <dir>] [--force]
  *   gate.mjs run    [--cwd <dir>] [--base <ref>] [--json] [--advise]
+ *   gate.mjs mutate [--cwd <dir>] [--base <ref>] [--json] [--max <bugs>] [--minutes <n>] [-- <test command>]
  *   gate.mjs review [--cwd <dir>] [--start | --record <file>] [--bar <text>] [--owner <words>] [--body <file>]
  *
  * Exit: 0 PASS | 1 FAIL | 2 ERROR, could not decide | 3 BASE_RED, a copy of the base fails as well
@@ -14,6 +15,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { RULES, cleanEnv, compileRepoRules, git, isMain, isSource, isTestFile, readChange, scanLines, snapshot } from "./rules.mjs";
+import { mutateMain } from "./mutate.mjs";
 import { reviewMain } from "./review.mjs";
 
 export const EXIT = { PASS: 0, FAIL: 1, ERROR: 2, BASE_RED: 3 };
@@ -255,7 +257,7 @@ export function parseOutput(check, ran, root) {
   }
 }
 
-async function runCheck(check, config, cwd, env) {
+export async function runCheck(check, config, cwd, env) {
   const started = Date.now();
   const ran = await runArgv(check.argv, { cwd, env, timeoutMs: check.timeout_ms || config.timeouts?.default_ms });
   const result = { id: check.id, kind: check.kind, argv: check.argv, duration_ms: Date.now() - started };
@@ -313,7 +315,7 @@ export function treeId(cwd, untracked) {
  * The base's rules decide. Rules this branch adds run as well, so a new rule is tried
  * where it is written, and an invalid gate.json is caught before it lands on everyone.
  */
-function readRules(cwd, base, warnings) {
+export function readRules(cwd, base, warnings) {
   const parse = (text, where) => {
     try {
       return validateConfig(JSON.parse(text));
@@ -740,7 +742,7 @@ export function initGate({ cwd: from, force }) {
   const config = discover(cwd);
   mkdirSync(dir, { recursive: true });
   writeFileSync(dest, `${JSON.stringify(config, null, 2)}\n`);
-  for (const name of ["gate.mjs", "rules.mjs", "review.mjs", "climb.mjs"]) if (resolve(HERE) !== resolve(dir)) copyFileSync(join(HERE, name), join(dir, name));
+  for (const name of ["gate.mjs", "rules.mjs", "review.mjs", "climb.mjs", "mutate.mjs"]) if (resolve(HERE) !== resolve(dir)) copyFileSync(join(HERE, name), join(dir, name));
   // Both ledgers only ever grow, so two branches can always be merged by keeping every line.
   const attributes = readIf(cwd, ".gitattributes");
   const lines = LEDGERS.map((l) => `${l} merge=union`).filter((l) => !attributes.split("\n").includes(l));
@@ -750,10 +752,12 @@ export function initGate({ cwd: from, force }) {
 
 export function parseArgs(argv) {
   const out = { cmd: null, cwd: process.cwd(), base: undefined, json: false, force: false, advise: false, start: false };
-  const rest = [...argv];
+  const [rest, command] = argv.includes("--") ? [argv.slice(0, argv.indexOf("--")), argv.slice(argv.indexOf("--") + 1)] : [[...argv], []];
   if (rest[0] && !rest[0].startsWith("-")) out.cmd = rest.shift();
+  if (command.length && out.cmd !== "mutate") throw bad("bad_arguments", "only mutate takes a command after --");
+  out.command = command;
   const flags = new Set(["json", "force", "advise", "start", "help"]);
-  const values = new Set(["cwd", "base", "bar", "owner", "record", "body"]);
+  const values = new Set(["cwd", "base", "bar", "owner", "record", "body", "max", "minutes"]);
   while (rest.length) {
     const name = rest.shift();
     const key = name.replace(/^--/, "");
@@ -762,6 +766,7 @@ export function parseArgs(argv) {
     else if (name.startsWith("--") && values.has(key) && rest.length) out[key] = rest.shift();
     else throw bad("bad_arguments", `unknown or incomplete argument: ${name}`);
   }
+  for (const key of ["max", "minutes"]) if (out[key] !== undefined && !((out[key] = Number(out[key])) > 0)) throw bad("bad_arguments", `--${key} needs a number above 0`);
   out.cwd = resolve(out.cwd);
   return out;
 }
@@ -786,6 +791,7 @@ export async function main(argv = process.argv.slice(2)) {
     else printReport(report);
     return report.exit_code;
   }
+  if (args.cmd === "mutate") return mutateMain(args);
   if (args.cmd === "review") return reviewMain(args);
   throw bad("bad_arguments", `unknown command: ${args.cmd}`);
 }
