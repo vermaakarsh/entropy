@@ -150,7 +150,8 @@ your files as they are now, committed or not, and in turns.
   handled that size in a moment.
 - **New code** has no earlier version. Name a limit then: `--at-most 1.5` allows sorting, and no loop within a loop.
 - **Too quick to measure.** One time says nothing about growth, so nothing is inferred from it. A version that handles the
-  largest size, a million or more, in under 50 ms passes: up to there its growth does not matter. A new version that takes
+  largest size, a million or more, in under 50 ms passes, if something shows that it uses the size: up to there its
+  growth does not matter. A new version that takes
   longer than the old one did for eight times as many items, and is steep by itself, fails. Anything else is INCONCLUSIVE.
 - **What gets past it.** A path into your own checkout that is written inside the benchmark, or as `$HOME/…` in single
   quotes: both versions then run the same files, so reach the code by a relative path. In the command itself such a path
