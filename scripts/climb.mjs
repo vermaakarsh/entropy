@@ -403,7 +403,7 @@ export function judgeStuck(old, now, atMost) {
   const least = Math.log2(now.stuck.ms / Math.max(now.took, COUNTS));
   const facts = `it takes over ${+(now.stuck.ms / 1000).toFixed(1)} seconds for ${now.stuck.n}, after ${spent(now)}`;
   if (atMost && least > atMost) return { verdict: "FAIL", reason: `${facts}, and n^${atMost} was the limit` };
-  if (!old || old.stuck) return null;
+  if (!old || old.stuck?.n <= now.stuck.n) return null;
   return least - (old.powers ? median(old.powers) : ceiling(old)) >= STEEPER ? { verdict: "FAIL", reason: `${facts}; before it took ${spent(old)}` } : null;
 }
 
@@ -429,6 +429,20 @@ function readBenchmark(top, base, head, command) {
   return { fresh: [...fresh], differ: [...differ] };
 }
 
+/**
+ * Does any absolute path within this text lead into `root`? Both versions would run the files as they are now.
+ * A folder can have many names, so each path is followed to where it leads, however far it reaches in the text.
+ */
+function leadsInto(root, text) {
+  for (const { index } of text.matchAll(/\//g)) {
+    for (const end of [...text.slice(index + 1).matchAll(/[/\s"'`;,:)]|$/g)].map((m) => index + 1 + m.index)) {
+      const path = text.slice(index, end);
+      if (path.length > 1 && existsSync(path) && !relative(root, realpathSync(path)).startsWith("..")) return true;
+    }
+  }
+  return false;
+}
+
 /** Double the size until a run takes long enough to be measured. Returns why that is impossible, or null. */
 async function climbUp(side, time, { from, to, enough, patience }) {
   await time(side, 1); // The first run may compile, or read from a cold disk.
@@ -437,7 +451,12 @@ async function climbUp(side, time, { from, to, enough, patience }) {
   if (idle.some((r) => r.failed)) return `it failed at 1: ${idle.find((r) => r.failed).failed}`;
   side.idle = median(idle.map((r) => r.ms));
   for (let n = from; n <= to; n *= 2) {
-    const ran = await time(side, n);
+    let ran = await time(side, n);
+    // Once more before it counts as slow: the machine may just have been busy.
+    if (ran.slow || (!ran.failed && ran.ms - side.idle >= enough)) {
+      const again = await time(side, n);
+      if (!again.failed && again.ms < ran.ms) ran = again;
+    }
     if (ran.failed) side.failed = `it failed at ${n}: ${ran.failed}`;
     if (ran.slow) side.stuck = { n, ms: patience - side.idle };
     if (ran.failed || ran.slow) break;
@@ -462,9 +481,7 @@ export async function grow({ cwd, base: named, command, from = 1_000, to = 10_00
   try {
     if (!command.some((a) => a.includes("{n}"))) throw invalid("the command has no {n}, so nothing tells it how much input to use");
     if (from > to) throw invalid(`--from is above --to: ${from} and ${to}`);
-    // An absolute path leads out of both copies, to the files as they are now. The same folder can have two names.
-    const root = realpathSync(top);
-    const inside = command.find((a) => a.includes(root) || (isAbsolute(a) && existsSync(a) && !relative(root, realpathSync(a)).startsWith("..")));
+    const inside = command.find((a) => leadsInto(realpathSync(top), a));
     if (inside) throw invalid(`name ${inside} by its path from the top of the repository, so that each version runs its own`);
     const base = resolveBase(top, named).commit;
     const head = commitNow(top);

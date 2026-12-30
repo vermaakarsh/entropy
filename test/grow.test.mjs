@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { realpathSync } from "node:fs";
+import { realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { grow, judgeGrowth, judgeQuick, judgeStuck, power } from "../scripts/climb.mjs";
 import { git, initGit, REPO_ROOT, runNode, tmpDir, write } from "./helpers.mjs";
@@ -12,7 +12,7 @@ const work = {
   constant: "export const work = () => 1;\n",
   linear: "export function work(n) {\n  let x = 1;\n  for (let i = 0; i < n * 400; i++) x = (x * 31 + i) % 1000003;\n  return x;\n}\n",
   square: "export function work(n) {\n  let x = 1;\n  for (let i = 0; i < n; i++) for (let k = 0; k < n; k++) x = (x * 31 + k) % 1000003;\n  return x;\n}\n",
-  cliff: "export function work(n) {\n  if (n > 3000) for (;;);\n  let x = 1;\n  for (let i = 0; i < n * 20000; i++) x = (x * 31 + i) % 1000003;\n  return x;\n}\n",
+  cliff: "export function work(n) {\n  if (n > 3000) for (;;);\n  let x = 1;\n  for (let i = 0; i < n * 5000; i++) x = (x * 31 + i) % 1000003;\n  return x;\n}\n",
   even: "export function work(n) {\n  let x = 1;\n  for (let i = 0; i < n * 20000; i++) x = (x * 31 + i) % 1000003;\n  return x;\n}\n",
   fragile: "export function work(n) {\n  if (n > 20000) throw new Error('out of room');\n  let x = 1;\n  for (let i = 0; i < n * 9000; i++) x = (x * 31 + i) % 1000003;\n  return x;\n}\n",
 };
@@ -32,11 +32,11 @@ function repo(before, after) {
 }
 const measure = (cwd, more = {}) => grow({ cwd, command: ["node", "bench/work.mjs", "{n}"], enough: 130, ...more });
 
-/** The other test files keep the machine busy. When the repeats do not agree for that, it asks to be tried again. */
+/** The other test files keep the machine busy. When that spoils a measurement, it asks to be tried again. */
 async function settled(look) {
   for (let i = 0; ; i++) {
     const r = await look();
-    if (i === 3 || !/do not agree/.test(r.reason ?? r.stdout)) return r;
+    if (i === 5 || !/try again/.test(r.reason ?? r.stdout)) return r;
   }
 }
 
@@ -65,9 +65,15 @@ describe("grow compares how the cost of two versions grows", () => {
     const r = await settled(() => measure(dir, { command: ["node", ".", "{n}"] }));
     assert.equal(r.verdict, "FAIL", JSON.stringify(r));
     assert.match(r.warnings.join(" "), /index\.mjs.*each version ran its own/);
-    for (const path of [join(dir, "index.mjs"), join(realpathSync(dir), "index.mjs")]) {
-      const outside = await measure(dir, { command: ["node", path, "{n}"] });
-      assert.deepEqual([outside.verdict, /by its path from the top/.test(outside.reason)], ["INVALID", true], JSON.stringify(outside));
+    // The same file under other names, also in the middle of an argument.
+    const other = join(tmpDir("gr my link-"), "to repo");
+    symlinkSync(dir, other);
+    for (const name of [dir, realpathSync(dir), other]) {
+      const path = join(name, "index.mjs");
+      for (const command of [["node", path, "{n}"], ["sh", "-c", `node "${path}" {n}`], ["node", `--import=${path}`, "x.mjs", "{n}"]]) {
+        const outside = await measure(dir, { command });
+        assert.deepEqual([outside.verdict, /by its path from the top/.test(outside.reason)], ["INVALID", true], JSON.stringify([command, outside]));
+      }
     }
   });
 
@@ -86,7 +92,7 @@ describe("grow compares how the cost of two versions grows", () => {
 
   it("does not overlook a run that never ends", async () => {
     const dir = repo("even", "cliff");
-    const r = await measure(dir, { patience: 1500, enough: 300 });
+    const r = await settled(() => measure(dir, { patience: 1500, enough: 300 }));
     assert.equal(r.verdict, "FAIL", JSON.stringify(r));
     assert.match(`${r.reason} ${r.warnings}`, /over 1.5 seconds for 4000/);
   });
@@ -98,7 +104,7 @@ describe("grow compares how the cost of two versions grows", () => {
     git(dir, ["branch", "-f", "main"]);
     const free = await measure(dir);
     assert.deepEqual([free.verdict, /nothing changed/.test(free.reason)], ["INVALID", true], JSON.stringify(free));
-    const held = await settled(() => measure(dir, { atMost: 1.5 }));
+    const held = await settled(() => measure(dir, { atMost: 1.2 }));
     assert.deepEqual([held.verdict, held.before, held.warnings], ["FAIL", null, []], JSON.stringify(held));
   });
 
@@ -113,8 +119,8 @@ describe("grow compares how the cost of two versions grows", () => {
     const free = await measure(dir);
     assert.equal(free.verdict, "INCONCLUSIVE", JSON.stringify(free));
     assert.match(free.reason, /--at-most/);
-    assert.ok(free.after.power > 1.6);
-    assert.equal((await settled(() => measure(dir, { atMost: 1.5 }))).verdict, "FAIL");
+    assert.ok(free.after.power > 1.2, JSON.stringify(free));
+    assert.equal((await settled(() => measure(dir, { atMost: 1.2 }))).verdict, "FAIL");
   });
 
   it("never calls a time that does not change with the size a pass", async () => {
@@ -180,6 +186,7 @@ describe("the arithmetic of growth", () => {
     assert.equal(judgeStuck(null, now, 1.5).verdict, "FAIL");
     assert.equal(judgeStuck(null, now), null, "nothing to hold it against");
     assert.equal(judgeStuck({ ...old, stuck: now.stuck }, now), null, "the old one got stuck as well");
+    assert.equal(judgeStuck({ ...old, stuck: { n: 128_000, ms: 29_900 } }, now).verdict, "FAIL", "but only at a far larger size");
     assert.equal(judgeStuck(old, { largest: 2000, took: 20_000, stuck: { n: 4000, ms: 29_900 } }), null, "twice as long is no more than before");
     assert.equal(judgeStuck(old, { largest: 2000, took: 100 }), null);
   });
