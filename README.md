@@ -14,20 +14,21 @@ guide your coding agent while it designs, tests and reviews.
 ## Where it fits in a pull request
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 420, "rankSpacing": 35}}}%%
 flowchart TD
-  A["You or your agent write the change"] --> B["Gate on your machine"]
+  A["You or your agent write the change<br/><b>entropy helps here:</b> skills shape and prove"] --> B["You check it before you push<br/><b>entropy helps here:</b> the gate, on your machine"]
   B -- passes --> C["Open the pull request"]
-  C --> D["Gate in CI"]
-  D -- passes --> E["Review, with the vet skill"]
+  C --> D["CI runs<br/><b>entropy helps here:</b> the gate again, as a required check"]
+  D -- passes --> E["Someone reviews<br/><b>entropy helps here:</b> skill vet"]
   E -- approved --> F["You merge"]
   B -- fails --> A
   D -- fails --> A
   E -- findings --> A
   classDef entropy fill:#f5a524,stroke:#b45309,color:#1c1917
-  class B,D,E entropy
+  class A,B,D,E entropy
 ```
 
-The amber steps are entropy's; the rest stays as you know it. The gate compares your branch with the one it will merge into:
+The gate compares your branch with the one it will merge into:
 
 | A change that… | Result |
 |---|---|
@@ -139,6 +140,18 @@ CI uses the new gate once that is on your main branch.
 
 **Uninstall** with `/plugin uninstall entropy@entropy`. In a project, delete `.entropy/`, its workflow, and its lines
 in `.gitattributes`.
+
+## Against AI slop, from start to end
+
+entropy works at the start: it keeps slop out of your code before it is merged.
+[Janitor](https://github.com/vermaakarsh/janitor) works at the end: it clears what coding agents leave behind on your Mac.
+
+## About me
+
+I am [Akarsh](https://github.com/vermaakarsh). I build software, and write about architecture, data and AI at
+[vakarsh.in](https://vakarsh.in/). [My other projects](https://github.com/vermaakarsh#projects-and-teaching)
+
+---
 
 This is an early version, tested on macOS and Linux but not on Windows. The programs are tested; whether the skills
 make an agent work better has [not been measured yet](evals/README.md).
