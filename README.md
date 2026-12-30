@@ -116,6 +116,23 @@ This is what it says, shortened, when a change adds a key and drops a test:
 gate: FAIL (aws-access-key) head=2d6cc6e6b7e2 base=main@f720aeb tree=90133858c3c3
 ```
 
+**Do your tests notice bugs?** Plant some and see:
+
+```sh
+node .entropy/gate.mjs mutate -- npm test
+```
+
+It breaks the lines your change adds, one at a time and in a private copy, and runs your tests on each:
+
+```
+  NOT NOTICED src/age.js:2  >= became >
+      was  return age >= 18;
+      now  return age > 18;
+```
+
+No test failed on that, so a test for exactly 18 is missing. It only asks, and never fails a change.
+[How it works](docs/details.md#planted-bugs), and when not to use it.
+
 **The skills,** by asking your agent:
 
 | When | Say | It |
@@ -132,7 +149,7 @@ gate in each project. Your `gate.json` stays as it is:
 
 ```bash
 git -C ../entropy pull
-cp ../entropy/scripts/{gate,rules,review,climb}.mjs .entropy/
+cp ../entropy/scripts/{gate,rules,review,climb,mutate}.mjs .entropy/
 git commit -m "Update the gate" .entropy
 ```
 

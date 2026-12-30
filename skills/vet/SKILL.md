@@ -17,7 +17,7 @@ A copied skill needs a clone of `github.com/vermaakarsh/entropy` for that.
 
 | Exit | Meaning | Do |
 | --- | --- | --- |
-| 0 | PASS for this exact tree | Review. Its warnings are your first questions: what does each fix's test show, and why did tests go, or stop running? |
+| 0 | PASS for this exact tree | Review. Its warnings are your first questions: what does each fix's test show, and why did tests go, or stop running? Where a wrong result costs much, ask for `gate.mjs mutate` too |
 | 1 | FAIL | Fix first. Spend no review effort on it |
 | 2 | could not decide | If the gate is red, error, or inconclusive, stop and repair the check |
 | 3 | a copy of the base is red as well | Follow the message: `setup`, repair the base, or skip old failures with a reason |

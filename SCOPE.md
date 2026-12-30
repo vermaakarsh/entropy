@@ -2,7 +2,7 @@
 
 `entropy` owns four software-engineering jobs: `shape`, `prove`, `vet`, and `prune`.
 What a program can decide lives in `scripts/`, not in prose: the gate and review rounds in
-`gate.mjs`, measurement in `climb.mjs`. No script calls a model unless asked with `--advise`,
+`gate.mjs`, measurement in `climb.mjs`, planted bugs in `mutate.mjs`. No script calls a model unless asked with `--advise`,
 and a model's opinion never changes a result.
 
 ## The bar
@@ -51,7 +51,7 @@ An idea stays open only if it clears **both** parts:
 
 If another pack already auto-triggers on design, test, review, or cleanup:
 
-1. Run `node scripts/doctor.mjs --dirs <skill-roots...>`.
+1. Run `node scripts/check-skills.mjs --clashes <skill-roots...>`.
 2. Disable the overlapping model-invoked skills (and any parent orchestrator that
    loads them) in that harness.
 3. If the team will not disable the other pack, invoke `entropy` skills by name

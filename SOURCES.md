@@ -16,6 +16,9 @@ Read on 24 and 30 December 2026.
 | Lauren Tan's [posts on three skills](https://x.com/poteto/status/2137630422595231887) | Keep lasting principles and the order of goals where the next decision can read them; test skills blind |
 | Bentley's [Programming Pearls](https://www.informit.com/store/programming-pearls-9780201657883), Pike's [rules](https://www.cs.princeton.edu/courses/archive/spr01/cs217/pike.html), Sedgewick and Wayne on [doubling](https://algs4.cs.princeton.edu/14analysis/) | Data first, multiply it out before building, double the input to see how cost grows |
 | On paradigms the evidence is weak: [a reanalysis](https://arxiv.org/abs/1901.10220) finds little link between languages and defects, and [209 developers](https://mdipenta.github.io/files/ICSE24_funcExperiment.pdf) found Python's plain loops easier to read, but some functional forms easier to change | Why the form is only a default here, and never a check |
+| Lauren Tan's [slides on mechanical enforcement](https://x.com/poteto/status/2137749795133354178) | Plant bugs before the merge and see whether they are caught |
+| Google on planted bugs in review: [what it learned](https://arxiv.org/abs/2102.11378) and [does it improve tests](https://arxiv.org/abs/2103.07189) | Only changed lines, one bug a line, skip lines nobody would test, show the edit and never a score |
+| [cargo-mutants](https://mutants.rs/), [StrykerJS](https://stryker-mutator.io/), [gremlins](https://gremlins.dev/) | Run the tests without a bug first, a time limit from that run, a broken build is no catch, tests may reach real files |
 | The owner's design record, hill-climbing notes and private engineering records | The failures behind most checks here: hand-typed results, tests that cannot fail, twelve-round reviews, scores against self-written labels. Reworded, with no code, names or data |
 
 ## Numbers in the text

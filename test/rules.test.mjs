@@ -7,6 +7,17 @@ const hits = (path, text, rules = RULES) => scanLines([{ path, line: 1, text }],
 const j = (...parts) => parts.join("");
 
 describe("every built-in rule is proven", () => {
+  it("searches one very long line, as in a minified file, in time that grows with its length", () => {
+    const started = Date.now();
+    const fill = (part) => part.repeat(30_000 / part.length);
+    for (const part of ["-", ".", "ab-", "a.b=", "x_"]) scanLines([{ path: "a.js", line: 1, text: fill(part) }, { path: "a.yaml", line: 1, text: fill(part) }]);
+    scanLines([{ path: "a.js", line: 1, text: `token = "${fill(".")}a"` }, { path: "a.py", line: 1, text: `x = 1  # ${"no"}qa ${fill("(")}` }]);
+    assert.ok(Date.now() - started < 1_000, `${Date.now() - started} ms`);
+    const value = ["q9Zt7", "Lm2Xr4", "Tk1Vb6"].join("");
+    const long = [["a.js", `${"service".repeat(20)}ApiKey = "${value}"`], ["application.properties", `spring.cloud.${"gateway.route.".repeat(8)}client-secret=${value}`], ["values.yaml", `${"SERVICE_".repeat(11)}PASSWORD: ${value}`]];
+    for (const [path, text] of long) assert.equal(scanLines([{ path, line: 1, text }]).findings.length, 1, `the name in ${path} is long, and the key is still found`);
+  });
+
   it("catches its planted violation, ignores its look-alike and names a fix", () => {
     assert.ok(RULES.length >= 12);
     assert.equal(new Set(RULES.map((r) => r.id)).size, RULES.length);
