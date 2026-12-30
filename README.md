@@ -140,6 +140,18 @@ CI uses the new gate once that is on your main branch.
 **Uninstall** with `/plugin uninstall entropy@entropy`. In a project, delete `.entropy/`, its workflow, and its lines
 in `.gitattributes`.
 
+## Against AI slop, from start to end
+
+entropy works at the start: it keeps slop out of your code before it is merged.
+[Janitor](https://github.com/vermaakarsh/janitor) works at the end: it clears what coding agents leave behind on your Mac.
+
+## About me
+
+I am [Akarsh](https://github.com/vermaakarsh). I build software, and write about architecture, data and AI at
+[vakarsh.in](https://vakarsh.in/). [My other projects](https://github.com/vermaakarsh#projects-and-teaching)
+
+---
+
 This is an early version, tested on macOS and Linux but not on Windows. The programs are tested; whether the skills
 make an agent work better has [not been measured yet](evals/README.md).
 
