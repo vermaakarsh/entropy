@@ -14,11 +14,12 @@ guide your coding agent while it designs, tests and reviews.
 ## Where it fits in a pull request
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 420, "rankSpacing": 35}}}%%
 flowchart TD
-  A["You or your agent write the change<br/><b>entropy helps here:</b><br/>skills shape and prove"] --> B["Before you push<br/><b>entropy helps here:</b><br/>gate on your machine"]
+  A["You or your agent write the change<br/><b>entropy helps here:</b> skills shape and prove"] --> B["You check it before you push<br/><b>entropy helps here:</b> the gate, on your machine"]
   B -- passes --> C["Open the pull request"]
-  C --> D["CI runs<br/><b>entropy helps here:</b><br/>gate in CI"]
-  D -- passes --> E["Review<br/><b>entropy helps here:</b><br/>skill vet"]
+  C --> D["CI runs<br/><b>entropy helps here:</b> the gate again, as a required check"]
+  D -- passes --> E["Someone reviews<br/><b>entropy helps here:</b> skill vet"]
   E -- approved --> F["You merge"]
   B -- fails --> A
   D -- fails --> A
