@@ -124,10 +124,14 @@ const ASIDE = new RegExp(
   [
     /\b(?:console|log(?:ger|ging)?|print(?:ln|f)?|debug|info|warn|trace|fmt\.Print\w*|metrics?|stats)\b *[.!(]/,
     /\b(?:sleep|setTimeout|setInterval)\b|time_?out|deadline|capacity|__main__|version_info|sys\.platform|GOOS/,
-    /\b(?:rm|rmSync|rmdir|unlink|remove(?:All|_dir_all|_file)?|rmtree|delete|drop\w*|truncate|kill\w*|exit|exec\w*|spawn\w*|system|popen)\b/,
+    /\b(?:rm|rmSync|rmdir|unlink|remove(?:All|_dir_all|_file)?|rmtree|del|delete|drop\w*|truncate|kill\w*|exit|exec\w*|spawn\w*|system|popen)\b/,
   ].map((re) => re.source).join("|"),
   "i",
 );
+// In the name of a call, any word counts: unlinkSync, deleteMany, removedirs, clearTables. That leaves out some
+// harmless calls as well, such as isDeleted(x), and a line too few costs less than a real deletion.
+const ENDS = /^(?:rm(?:dir|tree)?|unlink|remove\w*|delete\w*|drop|truncate|destroy|clear|purge|wipe|erase|kill\w*|terminate|shutdown|exit|exec\w*|spawn\w*|system|popen)$/i;
+const endsThings = (code) => (code.match(/[\w$]+(?=\s*\()/g) ?? []).some((name) => name.split(/_|\$|(?<=[a-z\d])(?=[A-Z])/).some((word) => ENDS.test(word)));
 
 /** The same text, with everything that is no code hidden. Every character keeps its place. */
 export function codeOnly(path, text) {
@@ -148,7 +152,7 @@ export function plan(rows, read, max) {
     if (!code.has(path)) code.set(path, codeOnly(path, read(path)).split(/\r?\n/));
     const lines = code.get(path);
     const here = { code: lines[line - 1] ?? "", text: row, above: lines[line - 2] ?? "", below: lines[line] ?? "" };
-    if (ASIDE.test(here.code)) continue;
+    if (ASIDE.test(here.code) || endsThings(here.code)) continue;
     const tries = language.slips.map((slip) => slip(here)).filter(Boolean);
     if (tries.length) bugs.push({ path, line, was: row, tries });
   }

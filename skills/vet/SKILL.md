@@ -29,19 +29,21 @@ Do not repeat what the gate decides. Oversized files are `WARN`, not a finding.
 | The change | Readers | Depth |
 | --- | --- | --- |
 | Docs or a typo | The gate is enough. Where CI asks for a review, one quick read | low |
-| Ordinary | One, from another model family than the author, or a person | high |
+| Ordinary and small | One, from another model family than the author, or a person | high |
+| Ordinary and large | Two, one of them from another model family than the author. Neither sees what the other found | high |
 | Login, money, data loss, migration, a shared API | Two families, then one more who tries to disprove what they found | highest |
 | Answers to findings | One, on the new diff only | medium |
 | Rerunning a finding's command | The cheapest model that can run it | low |
 
 Take the riskiest row that fits, but a check of answers is always the `Answers` row. All readers of a row
 read the same open round. When the last is done, one of them records it once, with every name in `by` and
-every family in `model`.
+every family in `model`. Give each reader one change and a fresh context.
 
 Short of budget, lower every depth one step, but never drop the second family. With only one family at
 hand, use a fresh context, sign as `<model>, fresh context`, and say so in `checked`. Which model stands
 for which row goes in your agent's own settings, not here: names go stale. Depth is its reasoning
-setting. The rows are a starting point, not measured.
+setting. The rows are a starting point. Only the second reader has a first, small measurement behind it: on two past changes of
+entropy, one found 1.3 of 5 known faults and two together 2.2.
 
 ## A round
 

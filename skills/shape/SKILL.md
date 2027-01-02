@@ -11,16 +11,21 @@ Single job: agree the goal, then decide structure, before production code exists
 ## 1. Look first
 
 If the work is small, easy to undo and touches nothing in the list below, say so in a line and
-go build it. Otherwise read the code, its docs and past decisions, including any product, design or security notes.
+go build it: no question, no waiting. Otherwise read the code, its docs and past decisions, including any product,
+design or security notes.
 Never ask what the repository, a command or a quick throwaway prototype can answer.
 
 ## 2. Ask, then wait
 
 Send **one** message: the goal in your own words, then at most five numbered questions.
 Give each question its options, your recommended answer, and what each option lets through.
-Ask only what the owner alone can decide:
+First picture it a year from now, in use and gone wrong. Who was harmed or surprised? What could not be taken back?
+What did it cost when it was wrong in one direction, and in the other? Then ask only what the owner alone can decide:
 
-- What result would show this worked? What must not get worse? When do we stop?
+- What result would show this worked, and what has it to beat: today's way, or a simple rule? What must not get
+  worse? When do we stop?
+- What happens with each answer it gives, and which mistake costs more?
+- Whose data or work does it touch? May we use it or pass it on, and are those people told?
 - Does it delete or rewrite someone's data, or change what users see?
 - Does it touch money, law, access or a security boundary?
 - Does it add a dependency, a service or a stored format?
