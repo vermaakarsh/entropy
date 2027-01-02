@@ -325,7 +325,7 @@ function unhidden(cwd, body) {
   const real = (name) => resolve(cwd, git(cwd, ["rev-parse", "--git-path", name]).trim());
   const dir = mkdtempSync(join(tmpdir(), "entropy-git-"));
   try {
-    for (const folder of ["info", "refs"]) mkdirSync(join(dir, folder));
+    for (const folder of ["info", "refs", "objects"]) mkdirSync(join(dir, folder));
     if (existsSync(real("shallow"))) copyFileSync(real("shallow"), join(dir, "shallow"));
     writeFileSync(join(dir, "HEAD"), git(cwd, ["rev-parse", "HEAD"]));
     writeFileSync(join(dir, "info/attributes"), "* !diff\n");

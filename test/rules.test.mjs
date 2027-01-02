@@ -1,5 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { chmodSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { RULES, compileRepoRules, isOurCode, isTestFile, readChange, scanLines } from "../scripts/rules.mjs";
 import { git, initGit, tmpDir, write } from "./helpers.mjs";
 
@@ -142,6 +145,26 @@ describe("nothing on a line hides behind something else", () => {
     const paths = readChange(dir, base).fresh.map((r) => r.path).filter((p) => p.endsWith(".ts")).sort();
     assert.deepEqual(paths, ["naïve ünï.ts", "tab\there.ts", 'we"ird.ts'].sort());
   });
+});
+
+it("reads a change through a stand-in for git that expects a whole git folder", () => {
+  // Agents run in sandboxes that wrap git. Claude Code's enters the objects folder of every GIT_DIR.
+  const dir = tmpDir("wrapped-");
+  initGit(dir);
+  const base = git(dir, ["rev-parse", "HEAD"]).trim();
+  write(dir, "a.txt", "one\n");
+  git(dir, ["add", "-A"]);
+  const bin = tmpDir("bin-");
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  write(bin, "git", `#!/bin/sh\n[ -z "$GIT_DIR" ] || [ -d "$GIT_DIR/objects" ] || exit 1\nexec "${real}" "$@"\n`);
+  chmodSync(join(bin, "git"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}${delimiter}${path}`;
+  try {
+    assert.deepEqual(readChange(dir, base).added.map((r) => r.text), ["one"]);
+  } finally {
+    process.env.PATH = path;
+  }
 });
 
 describe("suppressions", () => {

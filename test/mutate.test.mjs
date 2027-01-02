@@ -330,6 +330,12 @@ describe("what mutate leaves alone", () => {
 
   it("leaves out lines that only report, and lines that delete or stop things", () => {
     for (const text of ["console.log(a >= b);", "logger.debug(a && b);", "if (a >= b) rmSync(path);", "if (old >= 3) await db.dropTable(x);", "process.exit(a >= b);"]) assert.deepEqual(planted("a.js", text), [], text);
+    // Most names of such calls say more than the bare word.
+    const calls = { "a.js": ["fs.unlinkSync(p)", "fs.rmdirSync(p)", "users.deleteMany(q)", "store.removeItem(k)", "destroyAll()", "clearTables()"], "a.py": ["os.removedirs(p)", "proc.terminate()", "session.delete_all()"], "a.rs": ["fs::remove_dir(p)"] };
+    for (const [path, list] of Object.entries(calls)) for (const call of list) assert.deepEqual(planted(path, `if (a >= b) ${call};`), [], call);
+    // A name handed over, or called in another way, deletes just as well.
+    for (const text of ["if (a >= b) files.forEach(unlink);", "if (a >= b) paths.map(fs.rmSync);", "if (a >= b) await rm?.(p);", "if (a >= b) db.dropall();"]) assert.deepEqual(planted("a.js", text), [], text);
+    for (const text of ["if (a >= b) store(removed);", "if (rooms >= b) go();", "if (a >= form) go();"]) assert.equal(planted("a.js", text).length, 1, text);
   });
 
   it("leaves out tests, generated files and code of others", () => {
