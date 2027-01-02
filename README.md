@@ -128,6 +128,39 @@ This is what it says, shortened, when a change adds a key and drops a test:
 gate: FAIL (aws-access-key) head=2d6cc6e6b7e2 base=main@f720aeb tree=90133858c3c3
 ```
 
+**Do your tests notice bugs?** Plant some and see:
+
+```sh
+node .entropy/gate.mjs mutate -- npm test
+```
+
+It breaks the lines your change adds, one at a time and in a private copy, and runs your tests on each:
+
+```
+  NOT NOTICED src/age.js:2  >= became >
+      was  return age >= 18;
+      now  return age > 18;
+```
+
+No test failed on that, so a test for exactly 18 is missing. It only asks, and never fails a change.
+[How it works](docs/details.md#planted-bugs), and when not to use it.
+
+**Does it stay fast when the data grows?** Name a command that does the work for `{n}` items:
+
+```sh
+node .entropy/climb.mjs grow -- node bench/unique.mjs {n}
+```
+
+It doubles the size, on the old version and on yours, and compares how the time grows:
+
+```
+  before  n^0.95   2048000: 0.09 s   4096000: 0.17 s   8192000: 0.34 s
+  now     n^1.97   4000: 0.04 s   8000: 0.15 s   16000: 0.59 s
+growth: FAIL (twice the input takes 3.9 times as long, before it was 1.9 times as long)
+```
+
+Here a list had taken the place of a set. [How it decides](docs/details.md#growth)
+
 **The skills,** by asking your agent:
 
 | When | Say | It |
@@ -150,7 +183,7 @@ Then update the gate in each project. Your `gate.json` stays as it is:
 
 ```bash
 git -C ../entropy pull
-cp ../entropy/scripts/{gate,rules,review,climb}.mjs .entropy/
+cp ../entropy/scripts/{gate,rules,review,climb,mutate}.mjs .entropy/
 git commit -m "Update the gate" .entropy
 ```
 

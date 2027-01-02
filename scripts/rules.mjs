@@ -30,7 +30,10 @@ const TEST = new RegExp(
 const CONFIG = /(?:^|\/)\.env[^/]*$|\.(?:ya?ml|ini|properties|toml|conf|cfg|env|sh|tfvars)$/;
 const ANY = /./;
 
-const NAME = "[A-Za-z0-9_.-]*(?:[aA][pP][iI][_-]?[kK][eE][yY]|(?:[aA][cC][cC][eE][sS][sS]|[pP][rR][iI][vV][aA][tT][eE]|[eE][nN][cC](?:[rR][yY][pP][tT][iI][oO][nN])?)[_-]?[kK][eE][yY]|[sS][eE][cC][rR][eE][tT]|[tT][oO][kK][eE][nN]|[pP][aA][sS][sS][wW](?:[oO][rR])?[dD])";
+// The word that marks a secret. What stands before it is asked for only where a line begins, since a pattern that can
+// begin anywhere and then run on takes time that grows with the square of the line.
+const MARK = "(?:[aA][pP][iI][_-]?[kK][eE][yY]|(?:[aA][cC][cC][eE][sS][sS]|[pP][rR][iI][vV][aA][tT][eE]|[eE][nN][cC](?:[rR][yY][pP][tT][iI][oO][nN])?)[_-]?[kK][eE][yY]|[sS][eE][cC][rR][eE][tT]|[tT][oO][kK][eE][nN]|[pP][aA][sS][sS][wW](?:[oO][rR])?[dD])";
+const NAME = `[A-Za-z0-9_.-]*${MARK}`;
 const PLACEHOLDER =
   /^(?:x{3,}.*|\*{3,}|\.{3,}|<.*|[$%{].*|your[-_ ]?.*|.*change[-_]?me.*|.*example.*|.*placeholder.*|dummy.*|.*redacted.*|password|passwd|secret|none|null|true|false|undefined|process\.env.*|os\.environ.*|\[.*)$/i;
 
@@ -57,7 +60,7 @@ export const RULES = [
   },
   {
     id: "url-password", kind: "secret", files: ANY, fix: SECRET_FIX,
-    re: /\b[a-z][a-z0-9+.-]*:\/\/([^\s:@/'"`]+):(?!\1@)([^\s@/'"`]{4,})@(?!localhost|127\.0\.0\.1)/i, value: 2,
+    re: /\b[a-z][a-z0-9+.-]{0,30}:\/\/([^\s:@/'"`]+):(?!\1@)([^\s@/'"`]{4,})@(?!localhost|127\.0\.0\.1)/i, value: 2,
     bad: [["a.ts", j("postgres://app:", SAMPLE, "@db/x")]],
     good: [["a.ts", "postgres://user:password@localhost/db"], ["a.ts", "https://host:8080/a@b"]],
   },
@@ -69,7 +72,7 @@ export const RULES = [
   },
   {
     id: "assigned-secret", kind: "secret", files: ANY, fix: SECRET_FIX, words: true,
-    re: new RegExp(`(?:^|[^A-Za-z0-9])${NAME}["'\`]?\\s*(?::=|=>|[:=])\\s*["'\`]([^"'\`\\s]{8,})["'\`]`, "i"),
+    re: new RegExp(`${MARK}["'\`]?\\s*(?::=|=>|[:=])\\s*["'\`]([^"'\`\\s]{8,})["'\`]`, "i"),
     bad: [["a.json", j('"client_secret": "', SAMPLE, '"')]],
     good: [["a.ts", "function login(token: string) {}"], ["a.ts", j("const apiKey", ' = "changeme-please"')]],
   },
@@ -170,7 +173,7 @@ export function isWords(value, password = false) {
   const latin = value.normalize("NFD").replace(/\p{M}/gu, "").replace(/[^\x00-\x7f]/gu, (c) => (/[\p{L}\p{P}]/u.test(c) ? "-" : c));
   const fixed = latin.replace(/[$%]?\{[^{}]*\}/g, "/");
   if (fixed !== latin && fixed.replace(/[^A-Za-z0-9]/g, "").length < 8) return true; // mostly a template
-  const text = fixed.replace(/^https?:\/\//i, "").replace(/[:.*()]+$/, "").replace(TERMS, password ? "$&" : "-");
+  const text = fixed.replace(/^https?:\/\//i, "").replace(/(?<![:.*()])[:.*()]+$/, "").replace(TERMS, password ? "$&" : "-");
   if (/[^A-Za-z0-9._\-/:#()]/.test(text)) return false;
   const digits = text.replace(/\D/g, "").length;
   const apart = LABEL.test(text) || (text.includes("/") && !/[A-Za-z]\d|\d[A-Za-z]/.test(text));
@@ -197,7 +200,7 @@ function commentOf(path, text) {
 // A reason counts in a comment, or as the text a marker itself prints. Never in another string or as a variable.
 const REASON = /\breason\s*[:=]\s*\S{3,}/i;
 const PRINTED = /#\[ignore\s*=\s*"[^"]{3,}/;
-const gaveReason = (rule, { path, text }) => (rule.reason || REASON).test(commentOf(path, text)) || (PY.test(path) && /\(.*\breason\s*=\s*["'][^"']{3,}/.test(text)) || (rule.id === "test-off" && PRINTED.test(text));
+const gaveReason = (rule, { path, text }) => (rule.reason || REASON).test(commentOf(path, text)) || (PY.test(path) && /^[^(]*\(.*\breason\s*=\s*["'][^"']{3,}/.test(text)) || (rule.id === "test-off" && PRINTED.test(text));
 export const hash16 = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
 /** Apply rules to added lines. Secrets are reported by hash and never by value. */

@@ -1,6 +1,6 @@
 {
   "name": "entropy",
-  "version": "0.10.2",
+  "version": "0.11.0",
   "description": "Shape, prove, vet and prune: four engineering skills held by plain programs that need no model.",
   "author": { "name": "vermaakarsh" },
   "repository": "https://github.com/vermaakarsh/entropy",

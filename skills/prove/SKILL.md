@@ -22,7 +22,8 @@ Tests on tidy data do not show that real use works. Before calling a change done
 1. Follow the repo's own `verify` recipe, the one nearest the files you touched. If there is
    none, write one: how to start it, how to tell it is up, the user's path through it.
 2. Take the path the user took, through the same entry point, with data shaped like real data.
-3. Try to break it: odd or huge input, stopping halfway, the same action twice, the feature off.
+3. Try to break it: odd or huge input, stopping halfway, the same action twice, the feature off. Take away what it
+   needs, such as the network or the database, then give it back: does it say so, and does it recover?
 4. Read the result back from where it is stored. "Saved" on screen is a claim.
 5. Report the commands and what they showed. If it did not start, give the error.
 
@@ -41,6 +42,10 @@ Banned anti-patterns:
 
 Never weaken a test to make it pass.
 
+Then ask whether the tests would notice a bug: `node .entropy/gate.mjs mutate -- <quick test command>` plants some in the
+lines you changed. For each that no test noticed, add the missing case, or say why it makes no difference. Do not
+write a test that only repeats the code to silence it. Run it only where the tests reach nothing real.
+
 ## Diagnosis
 
 On a bug, follow [references/diagnose.md](references/diagnose.md).
@@ -53,6 +58,10 @@ INCONCLUSIVE or INVALID. Read [references/improve.md](references/improve.md) fir
 If the project has no `.entropy/`, ask the owner whether to add it. With the plugin the program lies in
 `../../scripts/`, seen from this skill's folder: run `node <that folder>/gate.mjs init` in the project.
 A copied skill needs a clone of `github.com/vermaakarsh/entropy` for that.
+
+Where the input can get large, also ask how the cost grows: `node .entropy/climb.mjs grow -- <command with {n}>`
+doubles the size on the old and the new version. For new code add `--at-most 1.5`. Feed it the nastiest input you can
+think of, not a tidy one.
 
 ## Attack the Premise
 
